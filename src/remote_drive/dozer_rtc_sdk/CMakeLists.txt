@@ -72,6 +72,7 @@ check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_PLAIN_OUTPUT_FORMAT
 
 add_library(vtsrtc SHARED
   "${sdk}/log/log_manager.cpp" "${sdk}/log/log_webrtc_hook.cpp"
+  "${sdk}/rtc_audio_echo_canceller.cpp"
   "${sdk}/rtc_device_manager.cpp" "${sdk}/rtc_connection.cpp" "${sdk}/rtc_connection_manager.cpp"
   "${sdk}/rtc.cpp" "${sdk}/c_rtc.cpp" "${sdk}/video/encode/rtc_encoder_factory.cpp"
   "${sdk}/statistics/rtc_statistics.cpp" "${sdk}/packet/pack.cpp" "${sdk}/packet/packetizer.cpp"
@@ -125,6 +126,9 @@ if(BUILD_TESTING)
     add_executable(${name} test/${name}.cpp)
     target_include_directories(${name} PRIVATE "${sdk}")
     target_link_libraries(${name} PRIVATE webrtc_dependencies)
+    if(name STREQUAL "rtc_external_audio_device_tests")
+      target_sources(${name} PRIVATE "${sdk}/rtc_audio_echo_canceller.cpp")
+    endif()
     add_test(NAME ${name} COMMAND ${name})
   endforeach()
   add_executable(rtc_jetson_encoder_switch_benchmark EXCLUDE_FROM_ALL

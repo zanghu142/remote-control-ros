@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rtc_types.h"
+#include "rtc_audio_echo_canceller.h"
 
 #include <modules/audio_device/include/audio_device_default.h>
 
@@ -178,11 +179,35 @@ class RtcExternalAudioDeviceModule
     uint32_t new_mic_level = 0;
     const size_t bytes_per_frame =
         pcm_data.bits_per_sample / 8 * pcm_data.number_of_channels;
+    const int16_t* capture_data =
+        static_cast<const int16_t*>(pcm_data.buffer);
+    std::vector<int16_t> processed_capture;
+    if (echo_canceller_.ProcessCaptureFrame(
+            capture_data, pcm_data.sample_rate, pcm_data.number_of_channels,
+            pcm_data.number_of_frames, &processed_capture)) {
+      capture_data = processed_capture.data();
+    }
     return audio_callback_->RecordedDataIsAvailable(
-               pcm_data.buffer, pcm_data.number_of_frames,
+               capture_data, pcm_data.number_of_frames,
                bytes_per_frame, pcm_data.number_of_channels,
                static_cast<uint32_t>(pcm_data.sample_rate), 0, 0, 0, false,
                new_mic_level) == 0;
+  }
+
+  bool ProcessRenderFrame(const void* pcm,
+                          size_t sample_rate,
+                          size_t channels,
+                          size_t frames) {
+    return echo_canceller_.ProcessRenderFrame(pcm, sample_rate, channels,
+                                               frames);
+  }
+
+  bool SetEchoCancellationEnabled(bool enabled) {
+    return echo_canceller_.SetEnabled(enabled);
+  }
+
+  bool EchoCancellationEnabled() const {
+    return echo_canceller_.enabled();
   }
 
  private:
@@ -229,6 +254,7 @@ class RtcExternalAudioDeviceModule
   std::condition_variable playout_condition_;
   std::thread playout_thread_;
   webrtc::AudioTransport* audio_callback_ = nullptr;
+  RtcAudioEchoCanceller echo_canceller_;
   bool initialized_ = false;
   bool playout_initialized_ = false;
   bool playing_ = false;

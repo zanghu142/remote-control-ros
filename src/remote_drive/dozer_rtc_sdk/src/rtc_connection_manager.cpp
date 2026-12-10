@@ -172,6 +172,14 @@ bool RtcConnectionManager::InitPeerConnectionFactory() {
           RTC_FROM_HERE, [this]() {
             external_audio_device_module_ =
                 new rtc::RefCountedObject<RtcExternalAudioDeviceModule>();
+            if (!external_audio_device_module_->SetEchoCancellationEnabled(
+                    rtc_config_.audio_echo_cancellation_enabled)) {
+              LOG_ERROR("[AEC3] Initialization failed; passing audio through");
+            } else if (rtc_config_.audio_echo_cancellation_enabled) {
+              LOG_INFO("[AEC3] Echo cancellation enabled");
+            } else {
+              LOG_INFO("[AEC3] Echo cancellation disabled by configuration");
+            }
             return external_audio_device_module_;
           });
 
@@ -1164,6 +1172,10 @@ vts_rtc::ErrorCode RtcConnectionManager::PlayFromSRS(
           return;
         }
 
+        if (external_audio_device_module_ && bits_per_sample == 16) {
+          external_audio_device_module_->ProcessRenderFrame(
+              audio_data, sample_rate, number_of_channels, number_of_frames);
+        }
         recv_audioframe_handler_(0, sourceid, type, bits_per_sample,
                                  sample_rate, number_of_channels,
                                  number_of_frames, audio_data);
@@ -1805,6 +1817,10 @@ void RtcConnectionManager::InteractRemotePeer(
             return;
           }
 
+          if (external_audio_device_module_ && bits_per_sample == 16) {
+            external_audio_device_module_->ProcessRenderFrame(
+                audio_data, sample_rate, number_of_channels, number_of_frames);
+          }
           recv_audioframe_handler_(
               remote_sessionid, sourceid, type, bits_per_sample, sample_rate,
               number_of_channels, number_of_frames, audio_data);

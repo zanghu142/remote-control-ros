@@ -60,7 +60,7 @@ target_link_libraries(console_nvdec PUBLIC console_webrtc PRIVATE spdlog::spdlog
 target_link_options(console_nvdec INTERFACE /DELAYLOAD:nvcuda.dll /DELAYLOAD:nvcuvid.dll)
 
 add_library(vtsrtc SHARED
-  "${sdk}/log/log_webrtc_hook.cpp"
+  "${sdk}/log/log_webrtc_hook.cpp" "${sdk}/rtc_audio_echo_canceller.cpp"
   "${sdk}/rtc_device_manager.cpp" "${sdk}/rtc_connection.cpp"
   "${sdk}/rtc_connection_manager.cpp" "${sdk}/rtc.cpp" "${sdk}/c_rtc.cpp"
   "${sdk}/statistics/rtc_statistics.cpp" "${sdk}/packet/pack.cpp"

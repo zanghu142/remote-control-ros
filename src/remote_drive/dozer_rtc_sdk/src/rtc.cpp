@@ -80,6 +80,28 @@ std::shared_ptr<RtcAgent> RtcAgent::Create(
 
 	// convert json object to RtcConfig variable
 	RtcConfig rtc_config;
+	if (rtc_cfg_obj.contains("audio")) {
+		if (!rtc_cfg_obj["audio"].is_object()) {
+			LOG_ERROR("Create rtc agent failed: audio must be an object");
+			return nullptr;
+		}
+		const auto& audio = rtc_cfg_obj["audio"];
+		if (audio.contains("aec")) {
+			if (!audio["aec"].is_object()) {
+				LOG_ERROR("Create rtc agent failed: audio.aec must be an object");
+				return nullptr;
+			}
+			const auto& aec = audio["aec"];
+			if (aec.contains("enabled")) {
+				if (!aec["enabled"].is_boolean()) {
+					LOG_ERROR("Create rtc agent failed: audio.aec.enabled must be a boolean");
+					return nullptr;
+				}
+				rtc_config.audio_echo_cancellation_enabled =
+					aec["enabled"].get<bool>();
+			}
+		}
+	}
 	if (!rtc_cfg_obj.contains("api_server")) {
 		LOG_ERROR("Create rtc agent failed, config file do not contain api_server field");
 		return nullptr;

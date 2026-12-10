@@ -169,6 +169,7 @@ struct RtcConfig {
 	bool netstats_report = false;
 	bool use_codec_pool = false;
 	std::vector<unsigned int> codecs;
+	bool audio_echo_cancellation_enabled = true;
 
 	bool use_NVENC = false;
 #ifdef _WIN32
