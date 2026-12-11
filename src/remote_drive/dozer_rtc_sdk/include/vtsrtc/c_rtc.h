@@ -557,6 +557,9 @@ RTC_API RtcErrorCode RtcBroadcastData(RtcDataChannelLabel channel_label,
  */
 RTC_API RtcErrorCode RtcSendAudioFrame(RtcAudioSourceId audio_sourceid,
                                        const RtcPCMData* pcmdata);
+RTC_API RtcErrorCode RtcProcessAudioRenderFrame(
+    const RtcPCMData* pcmdata, size_t queued_playback_ms);
+RTC_API bool RtcAudioEchoCancellationEnabled();
 
 /**
  * @brief 发送图像帧

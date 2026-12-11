@@ -455,6 +455,35 @@ class AudioPlayback::Impl {
                                   static_cast<int>(frame.data_size));
   }
 
+  size_t queued_duration_ms() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stream_ == nullptr || sample_rate_ == 0 || channels_ == 0) {
+      return 0;
+    }
+    const int queued_bytes = SDL_GetAudioStreamQueued(stream_);
+    const size_t bytes_per_second =
+        sample_rate_ * channels_ * SDL_AUDIO_BYTESIZE(format_);
+    if (bytes_per_second == 0) {
+      return 0;
+    }
+    size_t queued_ms = queued_bytes > 0
+                           ? static_cast<size_t>(queued_bytes) * 1000 /
+                                 bytes_per_second
+                           : 0;
+
+    SDL_AudioSpec device_format;
+    int device_buffer_frames = 0;
+    const SDL_AudioDeviceID device_id = SDL_GetAudioStreamDevice(stream_);
+    if (device_id != 0 &&
+        SDL_GetAudioDeviceFormat(device_id, &device_format,
+                                 &device_buffer_frames) &&
+        device_format.freq > 0 && device_buffer_frames > 0) {
+      queued_ms += static_cast<size_t>(device_buffer_frames) * 1000 /
+                   static_cast<size_t>(device_format.freq);
+    }
+    return queued_ms;
+  }
+
   void Clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     if (stream_ != nullptr) {
@@ -528,7 +557,7 @@ class AudioPlayback::Impl {
   SDL_AudioFormat format_ = SDL_AUDIO_UNKNOWN;
   size_t sample_rate_ = 0;
   size_t channels_ = 0;
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::atomic<bool> running_{false};
   bool audio_initialized_ = false;
 };
@@ -558,6 +587,10 @@ bool AudioPlayback::Start(const AudioPlaybackOptions& options,
 
 bool AudioPlayback::PushFrame(const AudioFrameView& frame) {
   return impl_->PushFrame(frame);
+}
+
+size_t AudioPlayback::queued_duration_ms() const {
+  return impl_->queued_duration_ms();
 }
 
 void AudioPlayback::Clear() { impl_->Clear(); }

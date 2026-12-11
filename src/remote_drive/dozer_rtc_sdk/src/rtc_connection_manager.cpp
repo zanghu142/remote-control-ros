@@ -1172,10 +1172,6 @@ vts_rtc::ErrorCode RtcConnectionManager::PlayFromSRS(
           return;
         }
 
-        if (external_audio_device_module_ && bits_per_sample == 16) {
-          external_audio_device_module_->ProcessRenderFrame(
-              audio_data, sample_rate, number_of_channels, number_of_frames);
-        }
         recv_audioframe_handler_(0, sourceid, type, bits_per_sample,
                                  sample_rate, number_of_channels,
                                  number_of_frames, audio_data);
@@ -1345,6 +1341,23 @@ bool RtcConnectionManager::SendAudioFrame(
     return false;
   }
   return external_audio_device_module_->PushRecordedData(pcmdata);
+}
+
+bool RtcConnectionManager::ProcessAudioRenderFrame(
+    const vts_rtc::PCMData& pcmdata, size_t queued_playback_ms) {
+  if (!external_audio_device_module_ || pcmdata.bits_per_sample != 16 ||
+      pcmdata.buffer == nullptr || pcmdata.sample_rate == 0 ||
+      pcmdata.number_of_channels == 0 || pcmdata.number_of_frames == 0) {
+    return false;
+  }
+  return external_audio_device_module_->ProcessRenderFrame(
+      pcmdata.buffer, pcmdata.sample_rate, pcmdata.number_of_channels,
+      pcmdata.number_of_frames, queued_playback_ms);
+}
+
+bool RtcConnectionManager::AudioEchoCancellationEnabled() const {
+  return external_audio_device_module_ &&
+         external_audio_device_module_->EchoCancellationEnabled();
 }
 
 void RtcConnectionManager::SendFrame(
@@ -1817,10 +1830,6 @@ void RtcConnectionManager::InteractRemotePeer(
             return;
           }
 
-          if (external_audio_device_module_ && bits_per_sample == 16) {
-            external_audio_device_module_->ProcessRenderFrame(
-                audio_data, sample_rate, number_of_channels, number_of_frames);
-          }
           recv_audioframe_handler_(
               remote_sessionid, sourceid, type, bits_per_sample, sample_rate,
               number_of_channels, number_of_frames, audio_data);

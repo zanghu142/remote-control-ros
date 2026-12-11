@@ -20,7 +20,8 @@ class RtcAudioEchoCanceller {
   bool ProcessRenderFrame(const void* pcm,
                           size_t sample_rate,
                           size_t channels,
-                          size_t frames);
+                          size_t frames,
+                          size_t queued_playback_ms);
   bool ProcessCaptureFrame(const int16_t* pcm,
                            size_t sample_rate,
                            size_t channels,

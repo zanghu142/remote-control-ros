@@ -629,6 +629,36 @@ RtcErrorCode RtcSendAudioFrame(RtcAudioSourceId audio_sourceid,
 		? RtcErrorCode::OK : RtcErrorCode::Failed;
 }
 
+RtcErrorCode RtcProcessAudioRenderFrame(const RtcPCMData* in_pcmdata,
+		size_t queued_playback_ms) {
+	CHECK_RTCAGENT_INITED
+	if (!in_pcmdata || in_pcmdata->bits_per_sample != 16 ||
+		!in_pcmdata->buffer || in_pcmdata->sample_rate == 0 ||
+		in_pcmdata->number_of_channels == 0 ||
+		in_pcmdata->number_of_frames == 0) {
+		return RtcErrorCode::Failed;
+	}
+	const size_t max_size = std::numeric_limits<size_t>::max();
+	if (in_pcmdata->number_of_channels > max_size / sizeof(int16_t) ||
+		in_pcmdata->number_of_frames >
+			max_size / (in_pcmdata->number_of_channels * sizeof(int16_t)) ||
+		in_pcmdata->sz_buffer != in_pcmdata->number_of_frames *
+			in_pcmdata->number_of_channels * sizeof(int16_t)) {
+		return RtcErrorCode::Failed;
+	}
+	vts_rtc::PCMData pcmdata {
+		in_pcmdata->bits_per_sample, in_pcmdata->sample_rate,
+		in_pcmdata->number_of_channels, in_pcmdata->number_of_frames,
+		in_pcmdata->buffer, in_pcmdata->sz_buffer
+	};
+	return rtc_agent->ProcessAudioRenderFrame(pcmdata, queued_playback_ms)
+		? RtcErrorCode::OK : RtcErrorCode::Failed;
+}
+
+bool RtcAudioEchoCancellationEnabled() {
+	return rtc_agent && rtc_agent->AudioEchoCancellationEnabled();
+}
+
 RtcErrorCode RtcSendFrame(RtcVideoSourceId video_sourceid, const RtcYUV420pFrame* in_video_frame) {
 	CHECK_RTCAGENT_INITED
 

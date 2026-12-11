@@ -197,9 +197,10 @@ class RtcExternalAudioDeviceModule
   bool ProcessRenderFrame(const void* pcm,
                           size_t sample_rate,
                           size_t channels,
-                          size_t frames) {
+                          size_t frames,
+                          size_t queued_playback_ms) {
     return echo_canceller_.ProcessRenderFrame(pcm, sample_rate, channels,
-                                               frames);
+                                               frames, queued_playback_ms);
   }
 
   bool SetEchoCancellationEnabled(bool enabled) {

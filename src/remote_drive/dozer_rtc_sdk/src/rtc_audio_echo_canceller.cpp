@@ -3,6 +3,7 @@
 #include <api/audio/echo_canceller3_factory.h>
 #include <modules/audio_processing/include/audio_processing.h>
 
+#include <algorithm>
 #include <mutex>
 
 class RtcAudioEchoCanceller::Impl {
@@ -43,6 +44,7 @@ class RtcAudioEchoCanceller::Impl {
   bool initialized_ = false;
   bool enabled_ = false;
   std::vector<int16_t> render_output_;
+  size_t queued_playback_ms_ = 0;
 };
 
 RtcAudioEchoCanceller::RtcAudioEchoCanceller()
@@ -69,7 +71,8 @@ bool RtcAudioEchoCanceller::enabled() const {
 bool RtcAudioEchoCanceller::ProcessRenderFrame(const void* pcm,
                                               size_t sample_rate,
                                               size_t channels,
-                                              size_t frames) {
+                                              size_t frames,
+                                              size_t queued_playback_ms) {
   if (pcm == nullptr || !Impl::IsSupported(sample_rate, channels, frames)) {
     return false;
   }
@@ -77,6 +80,7 @@ bool RtcAudioEchoCanceller::ProcessRenderFrame(const void* pcm,
   if (!impl_->enabled_) {
     return false;
   }
+  impl_->queued_playback_ms_ = std::min<size_t>(queued_playback_ms, 200);
 
   const webrtc::StreamConfig stream(static_cast<int>(sample_rate), channels);
   impl_->render_output_.resize(frames * channels);
@@ -104,7 +108,9 @@ bool RtcAudioEchoCanceller::ProcessCaptureFrame(
   const size_t sample_count = frames * channels;
   processed->resize(sample_count);
   const webrtc::StreamConfig stream(static_cast<int>(sample_rate), channels);
-  if (impl_->apm_->set_stream_delay_ms(60) != 0 ||
+  const int stream_delay_ms = static_cast<int>(std::min<size_t>(
+      60 + impl_->queued_playback_ms_, 300));
+  if (impl_->apm_->set_stream_delay_ms(stream_delay_ms) != 0 ||
       impl_->apm_->ProcessStream(pcm, stream, stream, processed->data()) != 0) {
     processed->clear();
     return false;

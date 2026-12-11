@@ -551,6 +551,16 @@ bool RtcAgent::SendAudioFrame(const AudioSourceId& audio_sourceid,
 		});
 }
 
+bool RtcAgent::ProcessAudioRenderFrame(const PCMData& pcmdata,
+		size_t queued_playback_ms) const {
+	return rtc_conn_manager_->ProcessAudioRenderFrame(pcmdata,
+		queued_playback_ms);
+}
+
+bool RtcAgent::AudioEchoCancellationEnabled() const {
+	return rtc_conn_manager_->AudioEchoCancellationEnabled();
+}
+
 void RtcAgent::SendFrame(const VideoSourceId& video_sourceid, const YUV420pFrame& video_frame) const {
 	return logic_thread_->Invoke<void>(RTC_FROM_HERE,
 		[this, &video_sourceid, &video_frame]() {

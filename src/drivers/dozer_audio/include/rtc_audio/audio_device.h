@@ -81,6 +81,7 @@ class AudioPlayback {
   bool Start(const AudioPlaybackOptions& options,
              std::string* error_message);
   bool PushFrame(const AudioFrameView& frame);
+  size_t queued_duration_ms() const;
   void Clear();
   void Stop();
   bool running() const;

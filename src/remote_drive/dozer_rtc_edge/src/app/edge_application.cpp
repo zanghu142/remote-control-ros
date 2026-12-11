@@ -665,7 +665,16 @@ class EdgeAudioModule {
     frame.number_of_frames = number_of_frames;
     frame.data = audio_data;
     frame.data_size = audio_data_size;
-    playback_.PushFrame(frame);
+    if (playback_.PushFrame(frame)) {
+      RtcPCMData pcm;
+      pcm.bits_per_sample = bits_per_sample;
+      pcm.sample_rate = sample_rate;
+      pcm.number_of_channels = number_of_channels;
+      pcm.number_of_frames = number_of_frames;
+      pcm.buffer = const_cast<void*>(audio_data);
+      pcm.sz_buffer = audio_data_size;
+      RtcProcessAudioRenderFrame(&pcm, playback_.queued_duration_ms());
+    }
   }
 
  private:

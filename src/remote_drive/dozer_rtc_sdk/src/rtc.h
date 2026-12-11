@@ -90,6 +90,9 @@ public:
 		const std::string& msg) const;
 	// send audio frame(PCM format)
 	bool SendAudioFrame(const AudioSourceId& audio_sourceid, const PCMData& pcmdata) const;
+	bool ProcessAudioRenderFrame(const PCMData& pcmdata,
+		size_t queued_playback_ms) const;
+	bool AudioEchoCancellationEnabled() const;
 	// send frame
 	void SendFrame(const VideoSourceId& video_sourceid, const YUV420pFrame& video_frame) const;
 

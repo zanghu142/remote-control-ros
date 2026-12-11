@@ -1646,6 +1646,8 @@ class RtcConsoleApp {
             }
             ImGui::EndTable();
           }
+          ImGui::TextDisabled("回声消除：%s",
+              RtcAudioEchoCancellationEnabled() ? "已启用" : "未启用");
 
           if (ImGui::CollapsingHeader("媒体统计")) {
             ImGui::Text("接收：视频 %llu 帧 / 音频 %llu 帧",
@@ -4793,7 +4795,17 @@ class RtcConsoleApp {
       frame.number_of_frames = number_of_frames;
       frame.data = audio_data;
       frame.data_size = sz_audio_data;
-      instance_->remote_audio_player_.PushFrame(frame);
+      if (instance_->remote_audio_player_.PushFrame(frame)) {
+        RtcPCMData pcm;
+        pcm.bits_per_sample = bits_per_sample;
+        pcm.sample_rate = sample_rate;
+        pcm.number_of_channels = number_of_channels;
+        pcm.number_of_frames = number_of_frames;
+        pcm.buffer = const_cast<void*>(audio_data);
+        pcm.sz_buffer = sz_audio_data;
+        RtcProcessAudioRenderFrame(
+            &pcm, instance_->remote_audio_player_.queued_duration_ms());
+      }
     }
   }
 

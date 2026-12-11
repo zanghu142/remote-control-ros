@@ -109,6 +109,9 @@ public:
 		const std::string& msg) const;
 	bool SendAudioFrame(const vts_rtc::AudioSourceId& audio_sourceid,
 		const vts_rtc::PCMData& pcmdata);
+	bool ProcessAudioRenderFrame(const vts_rtc::PCMData& pcmdata,
+		size_t queued_playback_ms);
+	bool AudioEchoCancellationEnabled() const;
 	void SendFrame(const vts_rtc::VideoSourceId& video_sourceid,
 		const vts_rtc::YUV420pFrame& frame);
 
