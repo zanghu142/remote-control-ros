@@ -54,6 +54,22 @@ class V4l2CameraDevice {
   void StartStreaming();
   void StopStreaming();
 
+  // rkcif 等驱动只提供 multiplanar 接口（V4L2_CAP_VIDEO_CAPTURE_MPLANE），
+  // 与 Jetson/GMSL 的单平面接口并存。下面几个辅助函数按设备能力选择字段。
+  v4l2_buf_type buffer_type() const;
+  uint32_t FormatWidth(const v4l2_format& format) const;
+  uint32_t FormatHeight(const v4l2_format& format) const;
+  uint32_t FormatPixelFormat(const v4l2_format& format) const;
+  uint32_t FormatBytesPerLine(const v4l2_format& format) const;
+  void SetFormatGeometry(v4l2_format* format,
+                         uint32_t width,
+                         uint32_t height,
+                         uint32_t pixel_format) const;
+  // 为单平面或多平面接口准备 v4l2_buffer，供 QUERYBUF/QBUF/DQBUF 使用。
+  void PrepareBuffer(v4l2_buffer* buffer,
+                     v4l2_plane* planes,
+                     uint32_t index) const;
+
   struct MappedBuffer {
     void* start = nullptr;
     size_t length = 0;
@@ -62,6 +78,8 @@ class V4l2CameraDevice {
   int fd_ = -1;
   int timeout_ms_ = 2000;
   bool streaming_started_ = false;
+  bool multiplanar_ = false;
+  uint32_t num_planes_ = 1;
   std::string device_path_;
   v4l2_format format_{};
   std::vector<MappedBuffer> buffers_;
