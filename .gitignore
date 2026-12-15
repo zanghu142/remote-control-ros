@@ -15,3 +15,5 @@ src/perception/dozer_perception/model/*
 !src/perception/dozer_perception/model/best_int8_batch6.engine
 !src/perception/dozer_perception/model/best_int8.engine
 !src/perception/dozer_perception/model/best.pt
+!src/perception/dozer_perception/model/yolo11n.rknn
+!src/perception/dozer_perception/model/yolo11n_int8.rknn
