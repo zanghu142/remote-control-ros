@@ -24,9 +24,27 @@ set(server "${CMAKE_CURRENT_SOURCE_DIR}/signaling")
 set(encoder "${sdk}/video/encode/nvidia-jetson")
 set(jetson_api "/usr/src/jetson_multimedia_api" CACHE PATH "Jetson Multimedia API")
 set(classes "${jetson_api}/samples/common/classes")
-find_library(nvbufsurface nvbufsurface PATH_SUFFIXES nvidia tegra REQUIRED)
-find_library(nvbufsurftransform nvbufsurftransform PATH_SUFFIXES nvidia tegra REQUIRED)
-find_library(v4l2 v4l2 REQUIRED)
+find_library(nvbufsurface nvbufsurface PATH_SUFFIXES nvidia tegra)
+find_library(nvbufsurftransform nvbufsurftransform PATH_SUFFIXES nvidia tegra)
+find_library(v4l2 v4l2)
+# Jetson NVENC 编码器依赖 JetPack 提供的 Multimedia API 与 nvbuf 库。缺失时关闭该
+# 编码器，仅使用 GStreamer 编码后端（v4l2h264enc / x264enc），使其他 aarch64
+# 平台（如 RK3588）与 x86 开发机也能构建同一份源码。
+if(NOT DEFINED DOZER_ENABLE_JETSON_ENCODER)
+  if(EXISTS "${jetson_api}/include/NvVideoEncoder.h"
+      AND nvbufsurface AND nvbufsurftransform)
+    set(DOZER_ENABLE_JETSON_ENCODER ON)
+  else()
+    set(DOZER_ENABLE_JETSON_ENCODER OFF)
+  endif()
+  set(DOZER_ENABLE_JETSON_ENCODER "${DOZER_ENABLE_JETSON_ENCODER}" CACHE BOOL
+    "Build the Jetson NVENC H.264 encoder (needs JetPack Multimedia API)")
+endif()
+if(DOZER_ENABLE_JETSON_ENCODER)
+  message(STATUS "dozer_rtc_sdk: Jetson NVENC encoder enabled")
+else()
+  message(STATUS "dozer_rtc_sdk: Jetson NVENC encoder disabled, GStreamer encoder backend only")
+endif()
 
 add_library(webrtc_dependencies INTERFACE)
 target_include_directories(webrtc_dependencies SYSTEM INTERFACE
@@ -43,32 +61,34 @@ target_include_directories(simple_web INTERFACE "${vendor}/Simple-Web-Server"
   "${vendor}/Simple-WebSocket-Server")
 target_link_libraries(simple_web INTERFACE dozer_media_vendor::headers Threads::Threads)
 
-add_library(jetson_encoder STATIC
-  "${encoder}/jetson_encoder.cpp" "${encoder}/jetsonh264_encoder_impl.cpp" "${encoder}/NvVideoEncoder.cpp"
-  "${classes}/NvV4l2Element.cpp" "${classes}/NvV4l2ElementPlane.cpp" "${classes}/NvElementProfiler.cpp"
-  "${classes}/NvBuffer.cpp" "${classes}/NvElement.cpp" "${classes}/NvLogging.cpp")
-set_target_properties(jetson_encoder PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(jetson_encoder PRIVATE "${sdk}")
-target_include_directories(jetson_encoder PUBLIC "${jetson_api}/include")
-target_link_libraries(jetson_encoder PUBLIC webrtc_dependencies dozer_media_vendor::headers
-  "${v4l2}" "${nvbufsurface}" "${nvbufsurftransform}")
-include(CheckCXXSourceCompiles)
-set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
-set(CMAKE_REQUIRED_INCLUDES "${jetson_api}/include")
-function(check_encoder_signature name definition)
-  check_cxx_source_compiles("#include <NvVideoEncoder.h>\n${definition}" ${name})
-  if(${name})
-    target_compile_definitions(jetson_encoder PRIVATE ${name})
-  endif()
-endfunction()
-check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_DEVNODE_CTOR
-  "NvVideoEncoder::NvVideoEncoder(const char* n, const char* d, int f) : NvV4l2Element(n, d, f, valid_fields) {}")
-check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_PLAIN_CTOR
-  "NvVideoEncoder::NvVideoEncoder(const char* n, int f) : NvV4l2Element(n, \"/dev/null\", f, valid_fields) {}")
-check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_COLORSPACE_OUTPUT_FORMAT
-  "int NvVideoEncoder::setOutputPlaneFormat(uint32_t, uint32_t, uint32_t, enum v4l2_colorspace) {return 0;}")
-check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_PLAIN_OUTPUT_FORMAT
-  "int NvVideoEncoder::setOutputPlaneFormat(uint32_t, uint32_t, uint32_t) {return 0;}")
+if(DOZER_ENABLE_JETSON_ENCODER)
+  add_library(jetson_encoder STATIC
+    "${encoder}/jetson_encoder.cpp" "${encoder}/jetsonh264_encoder_impl.cpp" "${encoder}/NvVideoEncoder.cpp"
+    "${classes}/NvV4l2Element.cpp" "${classes}/NvV4l2ElementPlane.cpp" "${classes}/NvElementProfiler.cpp"
+    "${classes}/NvBuffer.cpp" "${classes}/NvElement.cpp" "${classes}/NvLogging.cpp")
+  set_target_properties(jetson_encoder PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_include_directories(jetson_encoder PRIVATE "${sdk}")
+  target_include_directories(jetson_encoder PUBLIC "${jetson_api}/include")
+  target_link_libraries(jetson_encoder PUBLIC webrtc_dependencies dozer_media_vendor::headers
+    "${v4l2}" "${nvbufsurface}" "${nvbufsurftransform}")
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+  set(CMAKE_REQUIRED_INCLUDES "${jetson_api}/include")
+  function(check_encoder_signature name definition)
+    check_cxx_source_compiles("#include <NvVideoEncoder.h>\n${definition}" ${name})
+    if(${name})
+      target_compile_definitions(jetson_encoder PRIVATE ${name})
+    endif()
+  endfunction()
+  check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_DEVNODE_CTOR
+    "NvVideoEncoder::NvVideoEncoder(const char* n, const char* d, int f) : NvV4l2Element(n, d, f, valid_fields) {}")
+  check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_PLAIN_CTOR
+    "NvVideoEncoder::NvVideoEncoder(const char* n, int f) : NvV4l2Element(n, \"/dev/null\", f, valid_fields) {}")
+  check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_COLORSPACE_OUTPUT_FORMAT
+    "int NvVideoEncoder::setOutputPlaneFormat(uint32_t, uint32_t, uint32_t, enum v4l2_colorspace) {return 0;}")
+  check_encoder_signature(VTSRTC_JETSON_NVVIDEOENCODER_HAS_PLAIN_OUTPUT_FORMAT
+    "int NvVideoEncoder::setOutputPlaneFormat(uint32_t, uint32_t, uint32_t) {return 0;}")
+endif()
 
 add_library(vtsrtc SHARED
   "${sdk}/log/log_manager.cpp" "${sdk}/log/log_webrtc_hook.cpp"
@@ -79,7 +99,13 @@ add_library(vtsrtc SHARED
 target_include_directories(vtsrtc
   PRIVATE "${sdk}" "${server}"
   PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/vtsrtc>" "$<INSTALL_INTERFACE:include/vtsrtc>")
-target_link_libraries(vtsrtc PRIVATE simple_web jetson_encoder)
+# vtsrtc 本身就需要 WebRTC 头文件与静态库；此前依赖 jetson_encoder 的 PUBLIC
+# 传递，Jetson 编码器关闭时必须显式链接。
+target_link_libraries(vtsrtc PRIVATE simple_web webrtc_dependencies)
+if(DOZER_ENABLE_JETSON_ENCODER)
+  target_link_libraries(vtsrtc PRIVATE jetson_encoder)
+  target_compile_definitions(vtsrtc PRIVATE VTSRTC_JETSON_ENCODER_AVAILABLE=1)
+endif()
 target_compile_definitions(vtsrtc PRIVATE ENABLE_ENCODE_PERF_STATS=0)
 if(GSTREAMER_FOUND)
   target_sources(vtsrtc PRIVATE "${sdk}/video/encode/rasp/rasp_h264_encoder_impl.cpp")
@@ -127,15 +153,17 @@ if(BUILD_TESTING)
     target_link_libraries(${name} PRIVATE webrtc_dependencies)
     add_test(NAME ${name} COMMAND ${name})
   endforeach()
-  add_executable(rtc_jetson_encoder_switch_benchmark EXCLUDE_FROM_ALL
-    test/rtc_jetson_encoder_switch_benchmark.cpp "${sdk}/log/log_manager.cpp")
-  target_include_directories(rtc_jetson_encoder_switch_benchmark PRIVATE "${sdk}")
-  target_link_libraries(rtc_jetson_encoder_switch_benchmark PRIVATE jetson_encoder)
-  add_executable(rtc_jetson_h264_encoder_integration_tests test/rtc_jetson_h264_encoder_integration_tests.cpp
-    "${sdk}/log/log_manager.cpp")
-  target_include_directories(rtc_jetson_h264_encoder_integration_tests PRIVATE "${sdk}")
-  target_link_libraries(rtc_jetson_h264_encoder_integration_tests PRIVATE jetson_encoder)
-  add_test(NAME rtc_jetson_h264_encoder_integration_tests COMMAND rtc_jetson_h264_encoder_integration_tests)
-  set_tests_properties(rtc_jetson_h264_encoder_integration_tests PROPERTIES TIMEOUT 120 LABELS hardware)
+  if(DOZER_ENABLE_JETSON_ENCODER)
+    add_executable(rtc_jetson_encoder_switch_benchmark EXCLUDE_FROM_ALL
+      test/rtc_jetson_encoder_switch_benchmark.cpp "${sdk}/log/log_manager.cpp")
+    target_include_directories(rtc_jetson_encoder_switch_benchmark PRIVATE "${sdk}")
+    target_link_libraries(rtc_jetson_encoder_switch_benchmark PRIVATE jetson_encoder)
+    add_executable(rtc_jetson_h264_encoder_integration_tests test/rtc_jetson_h264_encoder_integration_tests.cpp
+      "${sdk}/log/log_manager.cpp")
+    target_include_directories(rtc_jetson_h264_encoder_integration_tests PRIVATE "${sdk}")
+    target_link_libraries(rtc_jetson_h264_encoder_integration_tests PRIVATE jetson_encoder)
+    add_test(NAME rtc_jetson_h264_encoder_integration_tests COMMAND rtc_jetson_h264_encoder_integration_tests)
+    set_tests_properties(rtc_jetson_h264_encoder_integration_tests PROPERTIES TIMEOUT 120 LABELS hardware)
+  endif()
 endif()
 ament_package()

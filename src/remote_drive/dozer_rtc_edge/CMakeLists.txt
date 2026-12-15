@@ -37,19 +37,45 @@ add_library(edge_support STATIC
 target_link_libraries(edge_support edge_dependencies)
 ament_target_dependencies(edge_support rclcpp)
 
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-  set(CMAKE_CUDA_ARCHITECTURES 87 CACHE STRING "CUDA architectures (Jetson Orin by default)")
+# 相机像素转换（UYVY/YUYV/NV12 -> I420）优先使用 CUDA；没有 CUDA Toolkit 的
+# 平台（如 RK3588）改用同一接口的 libyuv CPU 实现，两者只编译其一。
+if(NOT DEFINED DOZER_ENABLE_CUDA_CAMERA)
+  find_package(CUDAToolkit QUIET)
+  if(CUDAToolkit_FOUND)
+    set(DOZER_ENABLE_CUDA_CAMERA ON)
+  else()
+    set(DOZER_ENABLE_CUDA_CAMERA OFF)
+  endif()
+  set(DOZER_ENABLE_CUDA_CAMERA "${DOZER_ENABLE_CUDA_CAMERA}" CACHE BOOL
+    "Use the CUDA UYVY/YUYV/NV12 to I420 converter (otherwise libyuv on the CPU)")
 endif()
-enable_language(CUDA)
-find_package(CUDAToolkit REQUIRED)
-add_library(edge_direct_camera STATIC
+if(DOZER_ENABLE_CUDA_CAMERA)
+  message(STATUS "dozer_rtc_edge: CUDA camera conversion enabled")
+else()
+  message(STATUS "dozer_rtc_edge: CUDA camera conversion disabled, using libyuv CPU conversion")
+endif()
+
+set(edge_camera_sources
   src/camera/v4l2_camera.cpp
   src/camera/single/async_image_source.cpp
   src/camera/single/frame_converter.cpp
-  src/camera/single/uyvy_to_i420_cuda.cu
   src/ros/direct_image_source.cpp)
-target_link_libraries(edge_direct_camera PUBLIC edge_support CUDA::cudart dozer_media_vendor::yuv)
-target_compile_options(edge_direct_camera PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+if(DOZER_ENABLE_CUDA_CAMERA)
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 87 CACHE STRING "CUDA architectures (Jetson Orin by default)")
+  endif()
+  enable_language(CUDA)
+  find_package(CUDAToolkit REQUIRED)
+  list(APPEND edge_camera_sources src/camera/single/uyvy_to_i420_cuda.cu)
+else()
+  list(APPEND edge_camera_sources src/camera/single/uyvy_to_i420_cpu.cpp)
+endif()
+add_library(edge_direct_camera STATIC ${edge_camera_sources})
+target_link_libraries(edge_direct_camera PUBLIC edge_support dozer_media_vendor::yuv)
+if(DOZER_ENABLE_CUDA_CAMERA)
+  target_link_libraries(edge_direct_camera PUBLIC CUDA::cudart)
+  target_compile_options(edge_direct_camera PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+endif()
 
 add_executable(rtc_edge
   ${app}/main.cpp ${app}/edge_options.cpp ${app}/edge_application.cpp ${app}/video_send_planner.cpp

@@ -2,6 +2,27 @@
 set -euo pipefail
 
 workspace="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# 按 ROS_DISTRO 或 /opt/ros 下实际安装的发行版选择环境脚本，不再写死 Humble。
+resolve_ros_setup() {
+  if [[ -n "${ROS_DISTRO:-}" && -f "/opt/ros/${ROS_DISTRO}/setup.bash" ]]; then
+    printf '/opt/ros/%s/setup.bash' "$ROS_DISTRO"
+    return 0
+  fi
+  if [[ -f /opt/ros/humble/setup.bash ]]; then
+    printf '/opt/ros/humble/setup.bash'
+    return 0
+  fi
+  local candidate
+  for candidate in /opt/ros/*/setup.bash; do
+    if [[ -f "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
 build=true
 dry_run=false
 viewer=false
@@ -307,15 +328,24 @@ if [[ "$dry_run" == true ]]; then
   exit 0
 fi
 
-if [[ ! -f /opt/ros/humble/setup.bash ]]; then
-  printf 'ROS 2 Humble setup not found: /opt/ros/humble/setup.bash\n' >&2
+ros_setup="$(resolve_ros_setup || true)"
+if [[ -z "$ros_setup" ]]; then
+  printf 'No ROS 2 installation found (checked ROS_DISTRO and /opt/ros/*/setup.bash).\n' >&2
   exit 1
 fi
 if [[ "$edge_only" == false ]]; then
   gpu_python="$workspace/.venv-gpu/bin/python"
-  cudnn_lib="$workspace/.venv-gpu/lib/python3.10/site-packages/nvidia/cudnn/lib"
+  # venv 里的 Python 小版本随机器不同，按实际目录查找 cuDNN 库。
+  cudnn_lib=''
+  for candidate in "$workspace"/.venv-gpu/lib/python3.*/site-packages/nvidia/cudnn/lib; do
+    if [[ -d "$candidate" ]]; then
+      cudnn_lib="$candidate"
+      break
+    fi
+  done
   if [[ ! -x "$gpu_python" ]]; then
-    printf 'Missing GPU Python environment. Run ./setup_gpu_inference.sh.\n' >&2
+    printf 'Missing GPU Python environment. Run ./setup_gpu_inference.sh (Jetson/JetPack only);\n' >&2
+    printf 'on other platforms use ./start_edge.sh, which needs neither CUDA nor the model.\n' >&2
     exit 1
   fi
   if [[ -d "$cudnn_lib" ]]; then
@@ -328,7 +358,7 @@ if [[ "$edge_only" == false ]]; then
 fi
 
 set +u
-source /opt/ros/humble/setup.bash
+source "$ros_setup"
 set -u
 cd "$workspace"
 if [[ "$build" == true ]]; then

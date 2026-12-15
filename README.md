@@ -386,6 +386,54 @@ ros2 run dozer_rtc_sdk signaling-server
 
 两个客户端的 `rtc.cfg` 可分别配置为实际信令服务地址。
 
+### 7.1 非 Jetson 平台（RK3588 / x86 开发机）
+
+RTC 链路不绑定 JetPack：CMake 会探测 Jetson 专有依赖，缺失时自动关闭对应实现，
+改用可在普通 Linux 上运行的后端。因此同一份源码可以在 Jetson、RK3588（如 Neardi
+LPA3588）和 x86 开发机上构建，行为差异只体现在编码器和像素转换的实现上。
+
+| 能力 | Jetson（JetPack 6） | 非 Jetson（RK3588 / x86） |
+|---|---|---|
+| H.264 编码 | NVENC（`jetson_h264_encoder=jetson`） | GStreamer：`v4l2h264enc`（有 V4L2 编码器时）否则 `x264enc` 软件编码 |
+| 相机像素转换 | CUDA 内核（`uyvy_to_i420_cuda.cu`） | libyuv CPU 实现（`uyvy_to_i420_cpu.cpp`） |
+| H.264 解码 | WebRTC 内置解码器 | WebRTC 内置解码器（不变） |
+| YOLO 感知 | TensorRT + CUDA（`.venv-gpu`） | **不可用**，需自带替代推理实现 |
+| 融合、雷达、消息、工具 | 可用 | 可用 |
+
+两个开关均可显式指定；不指定时按探测结果自动取值：
+
+```bash
+# 未找到 JetPack Multimedia API 或 nvbuf 库时自动为 OFF
+-DDOZER_ENABLE_JETSON_ENCODER=OFF
+# 未找到 CUDA Toolkit 时自动为 OFF
+-DDOZER_ENABLE_CUDA_CAMERA=OFF
+```
+
+非 Jetson 平台除 ROS 2 外需要：`protobuf` 编译器与开发包（`dozer_rtc_common` 生成
+融合检测协议）、X11、GStreamer（含 `gstreamer-app-1.0`、`gstreamer-video-1.0`）、
+OpenCV、OpenSSL。WebRTC 仍使用仓库内的 `vendor/jetson/webrtc-jetson.tar.zst`：
+它是 Linux aarch64 通用静态库，不依赖 JetPack。以 Ubuntu 24.04 + ROS 2 Jazzy 为例：
+
+```bash
+sudo apt install -y libprotobuf-dev protobuf-compiler libx11-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopencv-dev libssl-dev
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-up-to dozer_rtc_edge \
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+source install/setup.bash
+ctest --test-dir build/dozer_rtc_sdk -R rtc_loopback --output-on-failure
+```
+
+`rtc_loopback` 会在本机启动信令服务并完成一次真实的 H.264 视频收发，是验证该平台
+RTC 链路可用的最小测试。配置里继续写 `"jetson_h264_encoder": "jetson"` 也不会失败：
+没有 NVENC 时该值会被改写到 GStreamer 后端并输出一条警告。
+
+限制：本表以外的能力仍按 Jetson 环境描述；`dozer_perception` 的 TensorRT 推理、
+`setup_gpu_inference.sh` 的 `.venv-gpu` 仍只适用于 Jetson JetPack，非 Jetson 平台
+请使用 `./start_edge.sh --no-build`（不启动感知）或自行提供推理后端。
+
+---
+
 ---
 
 ## 8. 编译与运行

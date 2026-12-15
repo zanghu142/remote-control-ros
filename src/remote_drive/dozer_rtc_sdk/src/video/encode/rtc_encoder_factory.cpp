@@ -6,7 +6,9 @@
 #include "rtc_encoder_factory.h"
 
 #ifndef USE_DEFAULT_JETSON_ENCODER
+#if defined(VTSRTC_JETSON_ENCODER_AVAILABLE)
 #include "nvidia-jetson/jetsonh264_encoder_impl.h"
+#endif
 #ifdef VTSRTC_HAS_GSTREAMER
 #include "rasp/rasp_h264_encoder_impl.h"
 #endif
@@ -73,6 +75,7 @@ std::unique_ptr<VideoEncoder> RtcEncoderFactory::CreateVideoEncoder(
 #endif
     }
 
+#if defined(VTSRTC_JETSON_ENCODER_AVAILABLE)
     if (use_jetson) {
       LOG_INFO("[WEBRTC] Select runtime Jetson H264 encoder: jetson");
       return std::make_unique<JetsonH264EncoderImpl>(
@@ -89,6 +92,25 @@ std::unique_ptr<VideoEncoder> RtcEncoderFactory::CreateVideoEncoder(
     LOG_INFO("[WEBRTC] Select runtime Jetson H264 encoder: jetson");
     return std::make_unique<JetsonH264EncoderImpl>(
         cricket::VideoCodec(format), rtc_config_);
+#else
+    // 本构建未包含 Jetson NVENC：所有选择都落到 GStreamer 编码后端。
+    if (!use_rasp) {
+      LOG_WARN(
+          "[WEBRTC] jetson_h264_encoder=%s is unavailable because the Jetson "
+          "NVENC encoder is not built, fallback to GStreamer encoder",
+          rtc_config_.jetson_h264_encoder.c_str());
+    }
+#ifdef VTSRTC_HAS_GSTREAMER
+    LOG_INFO("[WEBRTC] Select runtime H264 encoder: rasp-gstreamer-v4l2");
+    return std::make_unique<RaspH264EncoderImpl>(cricket::VideoCodec(format),
+                                                 rtc_config_);
+#else
+    LOG_ERROR(
+        "[WEBRTC] No H.264 encoder backend is available in this build: build "
+        "with GStreamer or enable the Jetson NVENC encoder");
+    return nullptr;
+#endif
+#endif
 #endif
 
   }

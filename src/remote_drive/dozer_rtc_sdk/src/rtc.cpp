@@ -21,7 +21,31 @@ bool IsRaspEncoder(const std::string& value) {
 
 void NormalizeHardwareEncoderSelection(vts_rtc::RtcConfig& rtc_config,
 	bool warn_when_fallback) {
-	if (!rtc_config.use_NVENC || !IsRaspEncoder(rtc_config.jetson_h264_encoder)) {
+	if (!rtc_config.use_NVENC) {
+		return;
+	}
+
+#if !defined(VTSRTC_JETSON_ENCODER_AVAILABLE)
+	// 本构建未包含 Jetson NVENC 编码器：把任何硬件编码选择改到 GStreamer 后端；
+	// 若连 GStreamer 也不可用，则退回 WebRTC 内置软件编码器。
+	if (!IsRaspEncoder(rtc_config.jetson_h264_encoder)) {
+#if defined(VTSRTC_HAS_GSTREAMER)
+		if (warn_when_fallback) {
+			LOG_WARN("jetson_h264_encoder=%s is unavailable without the Jetson NVENC encoder, fallback to GStreamer encoder",
+				rtc_config.jetson_h264_encoder.c_str());
+		}
+		rtc_config.jetson_h264_encoder = "rasp";
+#else
+		if (warn_when_fallback) {
+			LOG_WARN("neither Jetson NVENC nor GStreamer H.264 encoder is available, fallback to WebRTC builtin encoder");
+		}
+		rtc_config.use_NVENC = false;
+#endif
+	}
+	return;
+#endif
+
+	if (!IsRaspEncoder(rtc_config.jetson_h264_encoder)) {
 		return;
 	}
 
