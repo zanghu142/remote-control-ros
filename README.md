@@ -386,27 +386,47 @@ ros2 run dozer_rtc_sdk signaling-server
 
 两个客户端的 `rtc.cfg` 可分别配置为实际信令服务地址。
 
-### 7.1 非 Jetson 平台（RK3588 / x86 开发机）
+### 7.1 平台选择：Jetson 与 RK3588 / 通用 Linux
 
-RTC 链路不绑定 JetPack：CMake 会探测 Jetson 专有依赖，缺失时自动关闭对应实现，
-改用可在普通 Linux 上运行的后端。因此同一份源码可以在 Jetson、RK3588（如 Neardi
-LPA3588）和 x86 开发机上构建，行为差异只体现在编码器和像素转换的实现上。
-
-| 能力 | Jetson（JetPack 6） | 非 Jetson（RK3588 / x86） |
-|---|---|---|
-| H.264 编码 | NVENC（`jetson_h264_encoder=jetson`） | GStreamer，按可用性依次尝试：`v4l2h264enc` → `nvv4l2h264enc` → **`mpph264enc`（Rockchip MPP 硬编）** → `x264enc`（软件） |
-| 相机像素转换 | CUDA 内核（`uyvy_to_i420_cuda.cu`） | libyuv CPU 实现（`uyvy_to_i420_cpu.cpp`） |
-| H.264 解码 | WebRTC 内置解码器 | WebRTC 内置解码器（不变） |
-| YOLO 感知 | TensorRT + CUDA（`.venv-gpu`） | **不可用**，需自带替代推理实现 |
-| 融合、雷达、消息、工具 | 可用 | 可用 |
-
-两个开关均可显式指定；不指定时按探测结果自动取值：
+同一份源码支持两类目标平台，构建时用**一个开关**显式选择，运行时用**一个配置字段**
+选择编码后端。两者都不指定时按依赖自动探测。
 
 ```bash
-# 未找到 JetPack Multimedia API 或 nvbuf 库时自动为 OFF
--DDOZER_ENABLE_JETSON_ENCODER=OFF
-# 未找到 CUDA Toolkit 时自动为 OFF
--DDOZER_ENABLE_CUDA_CAMERA=OFF
+cmake -DDOZER_TARGET_PLATFORM=auto      # 默认：按依赖自动探测
+cmake -DDOZER_TARGET_PLATFORM=jetson    # 要求 JetPack，缺依赖直接报错，不会静默降级
+cmake -DDOZER_TARGET_PLATFORM=rk3588    # Rockchip：GStreamer(MPP) 硬编 + libyuv
+cmake -DDOZER_TARGET_PLATFORM=generic   # 其它 Linux：GStreamer 编码 + libyuv（有 CUDA 则启用）
+```
+
+| 能力 | `jetson` | `rk3588` | `generic` | `auto` |
+|---|---|---|---|---|
+| H.264 编码 | NVENC | GStreamer（`mpph264enc` 优先） | GStreamer（`v4l2h264enc` → `x264enc`） | 探测 |
+| 相机像素转换 | CUDA 内核 | libyuv CPU | libyuv CPU（有 CUDA 则 CUDA） | 探测 |
+| H.264 解码 | WebRTC 内置 | WebRTC 内置 | WebRTC 内置 | 同左 |
+| 缺依赖时 | **构建失败并提示** | 不依赖 JetPack | 不依赖 JetPack | 降级 |
+
+实现见 [cmake/dozer_platform.cmake](cmake/dozer_platform.cmake)，两个包
+（`dozer_rtc_sdk`、`dozer_rtc_edge`）共用同一份判定逻辑。`jetson` 是**严格模式**：
+缺 Multimedia API / nvbuf 库 / CUDA Toolkit 会直接 `FATAL_ERROR`，避免在车端误编出
+只能软编的版本。切换平台后建议 `rm -rf build install`，避免沿用缓存开关。
+
+### 7.2 运行期编码后端
+
+配置项 `jetson_h264_encoder` 同时承担后端选择（`rtc_edge/rtc.cfg`、`rtc_console/rtc.cfg`
+默认 `auto`）：
+
+| 取值 | 含义 |
+|---|---|
+| `auto` / `rasp` | 按可用性依次尝试（硬件优先，`x264enc` 兜底） |
+| `jetson` | Jetson NVENC；非 Jetson 构建上自动改写为 `auto` 并告警 |
+| `mpp` | 只用 Rockchip MPP（`mpph264enc`） |
+| `v4l2` | 只用 V4L2 类硬件编码（`v4l2h264enc` / `nvv4l2h264enc`） |
+| `x264` | 只用软件编码（`x264enc`），用于对照排查 |
+
+显式指定 `mpp`/`v4l2` 但主机上只有软件编码器时会打印告警再降级，例如：
+
+```text
+[W] backend=v4l2 requested a hardware encoder but only software is available on this host, falling back to x264enc+videoconvert
 ```
 
 非 Jetson 平台除 ROS 2 外需要：`protobuf` 编译器与开发包（`dozer_rtc_common` 生成
@@ -419,14 +439,15 @@ sudo apt install -y libprotobuf-dev protobuf-compiler libx11-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libopencv-dev libssl-dev
 source /opt/ros/jazzy/setup.bash
 colcon build --symlink-install --packages-up-to dozer_rtc_edge \
-  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+  --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+               -DDOZER_TARGET_PLATFORM=rk3588
 source install/setup.bash
 ctest --test-dir build/dozer_rtc_sdk -R rtc_loopback --output-on-failure
 ```
 
 `rtc_loopback` 会在本机启动信令服务并完成一次真实的 H.264 视频收发，是验证该平台
-RTC 链路可用的最小测试。配置里继续写 `"jetson_h264_encoder": "jetson"` 也不会失败：
-没有 NVENC 时该值会被改写到 GStreamer 后端并输出一条警告。
+RTC 链路可用的最小测试。旧配置里继续写 `"jetson_h264_encoder": "jetson"` 也不会失败：
+非 Jetson 构建上该值会被改写到 `auto`（GStreamer 后端）并输出一条警告。
 
 硬件编码管线（`mpph264enc` / `v4l2h264enc` / `nvv4l2h264enc`）在选中的平台上**启动失败时
 会自动降级**到软件编码器并只重试一次，日志输出
@@ -436,7 +457,7 @@ RTC 链路可用的最小测试。配置里继续写 `"jetson_h264_encoder": "je
 编码器选择与参数可在 `~/.ros/log/*/rtc_agent.log` 中确认，例如在 RK3588 上：
 
 ```text
-[W] jetson_h264_encoder=jetson is unavailable without the Jetson NVENC encoder, fallback to GStreamer encoder
+[I] rasp-gstreamer encoder backend hint: auto
 [I] rasp-gstreamer selected pipeline: mpph264enc (hardware=1)
 [I] rasp-gstreamer apply bps=300000 bps-max=450000
 ```
@@ -444,8 +465,6 @@ RTC 链路可用的最小测试。配置里继续写 `"jetson_h264_encoder": "je
 限制：本表以外的能力仍按 Jetson 环境描述；`dozer_perception` 的 TensorRT 推理、
 `setup_gpu_inference.sh` 的 `.venv-gpu` 仍只适用于 Jetson JetPack，非 Jetson 平台
 请使用 `./start_edge.sh --no-build`（不启动感知）或自行提供推理后端。
-
----
 
 ---
 

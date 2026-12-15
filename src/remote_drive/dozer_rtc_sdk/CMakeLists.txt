@@ -22,29 +22,15 @@ set(vendor "${CMAKE_CURRENT_SOURCE_DIR}/../../../vendor")
 set(sdk "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set(server "${CMAKE_CURRENT_SOURCE_DIR}/signaling")
 set(encoder "${sdk}/video/encode/nvidia-jetson")
-set(jetson_api "/usr/src/jetson_multimedia_api" CACHE PATH "Jetson Multimedia API")
-set(classes "${jetson_api}/samples/common/classes")
-find_library(nvbufsurface nvbufsurface PATH_SUFFIXES nvidia tegra)
-find_library(nvbufsurftransform nvbufsurftransform PATH_SUFFIXES nvidia tegra)
 find_library(v4l2 v4l2)
-# Jetson NVENC 编码器依赖 JetPack 提供的 Multimedia API 与 nvbuf 库。缺失时关闭该
-# 编码器，仅使用 GStreamer 编码后端（v4l2h264enc / x264enc），使其他 aarch64
-# 平台（如 RK3588）与 x86 开发机也能构建同一份源码。
-if(NOT DEFINED DOZER_ENABLE_JETSON_ENCODER)
-  if(EXISTS "${jetson_api}/include/NvVideoEncoder.h"
-      AND nvbufsurface AND nvbufsurftransform)
-    set(DOZER_ENABLE_JETSON_ENCODER ON)
-  else()
-    set(DOZER_ENABLE_JETSON_ENCODER OFF)
-  endif()
-  set(DOZER_ENABLE_JETSON_ENCODER "${DOZER_ENABLE_JETSON_ENCODER}" CACHE BOOL
-    "Build the Jetson NVENC H.264 encoder (needs JetPack Multimedia API)")
-endif()
-if(DOZER_ENABLE_JETSON_ENCODER)
-  message(STATUS "dozer_rtc_sdk: Jetson NVENC encoder enabled")
-else()
-  message(STATUS "dozer_rtc_sdk: Jetson NVENC encoder disabled, GStreamer encoder backend only")
-endif()
+# 平台选择：决定是否编译 Jetson NVENC 编码器（详见 cmake/dozer_platform.cmake）。
+# DOZER_TARGET_PLATFORM=auto|jetson|rk3588|generic
+include(../../../cmake/dozer_platform.cmake)
+dozer_select_platform()
+set(jetson_api "${DOZER_JETSON_API_DIR}")
+set(classes "${jetson_api}/samples/common/classes")
+set(nvbufsurface "${DOZER_NVBUF_SURFACE_LIB}")
+set(nvbufsurftransform "${DOZER_NVBUF_TRANSFORM_LIB}")
 
 add_library(webrtc_dependencies INTERFACE)
 target_include_directories(webrtc_dependencies SYSTEM INTERFACE

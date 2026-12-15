@@ -115,6 +115,9 @@ class RaspH264EncoderImpl : public VideoEncoder {
   bool bitrate_property_uses_kbps_ = false;
   // 硬件编码管线启动失败后置位，后续只用软件编码器，避免反复失败或整条视频链路中断。
   bool software_encoder_only_ = false;
+  // 运行期编码后端偏好，来自配置 jetson_h264_encoder：
+  // auto/rasp=按可用性依次尝试；mpp/v4l2/x264=只用该后端（不可用时降级）。
+  std::string backend_hint_ = "auto";
 
   bool has_reported_init_ = false;
   bool has_reported_error_ = false;

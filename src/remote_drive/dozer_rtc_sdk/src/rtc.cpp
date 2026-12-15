@@ -14,9 +14,13 @@ std::string NormalizeEncoderName(const std::string& value) {
 	return normalized;
 }
 
-bool IsRaspEncoder(const std::string& value) {
+// 由本 SDK 的 GStreamer 编码器实现承接的后端名：
+//   auto/rasp 按可用性自动选择；mpp/v4l2/x264 指定具体后端。
+bool IsGStreamerEncoder(const std::string& value) {
 	const auto normalized = NormalizeEncoderName(value);
-	return normalized == "rasp";
+	return normalized == "rasp" || normalized == "auto" ||
+		normalized == "mpp" || normalized == "v4l2" ||
+		normalized == "x264";
 }
 
 void NormalizeHardwareEncoderSelection(vts_rtc::RtcConfig& rtc_config,
@@ -28,10 +32,10 @@ void NormalizeHardwareEncoderSelection(vts_rtc::RtcConfig& rtc_config,
 #if !defined(VTSRTC_JETSON_ENCODER_AVAILABLE)
 	// 本构建未包含 Jetson NVENC 编码器：把任何硬件编码选择改到 GStreamer 后端；
 	// 若连 GStreamer 也不可用，则退回 WebRTC 内置软件编码器。
-	if (!IsRaspEncoder(rtc_config.jetson_h264_encoder)) {
+	if (!IsGStreamerEncoder(rtc_config.jetson_h264_encoder)) {
 #if defined(VTSRTC_HAS_GSTREAMER)
 		if (warn_when_fallback) {
-			LOG_WARN("jetson_h264_encoder=%s is unavailable without the Jetson NVENC encoder, fallback to GStreamer encoder",
+			LOG_WARN("jetson_h264_encoder=%s is unavailable without the Jetson NVENC encoder, fallback to GStreamer(MPP/V4L2/x264) encoder",
 				rtc_config.jetson_h264_encoder.c_str());
 		}
 		rtc_config.jetson_h264_encoder = "rasp";
@@ -45,7 +49,7 @@ void NormalizeHardwareEncoderSelection(vts_rtc::RtcConfig& rtc_config,
 	return;
 #endif
 
-	if (!IsRaspEncoder(rtc_config.jetson_h264_encoder)) {
+	if (!IsGStreamerEncoder(rtc_config.jetson_h264_encoder)) {
 		return;
 	}
 
@@ -272,8 +276,9 @@ std::shared_ptr<RtcAgent> RtcAgent::Create(
 
 	NormalizeHardwareEncoderSelection(rtc_config, has_explicit_jetson_h264_encoder);
 
-	const bool use_rasp_encoder = IsRaspEncoder(rtc_config.jetson_h264_encoder);
-	if (use_rasp_encoder) {
+	const bool use_gstreamer_encoder =
+		IsGStreamerEncoder(rtc_config.jetson_h264_encoder);
+	if (use_gstreamer_encoder) {
 		if (rtc_config.encode_params.bitrate_minmum == 0) {
 			rtc_config.encode_params.bitrate_minmum = 300000;
 			LOG_WARN("jetson_h264_encoder=%s, apply default bitrate_minmum=%u",
@@ -329,7 +334,7 @@ std::shared_ptr<RtcAgent> RtcAgent::Create(
 	auto normalized_rtc_config = rtc_config;
 	NormalizeHardwareEncoderSelection(
 		normalized_rtc_config,
-		IsRaspEncoder(normalized_rtc_config.jetson_h264_encoder));
+		IsGStreamerEncoder(normalized_rtc_config.jetson_h264_encoder));
 
 	auto rtc_agent = std::shared_ptr<RtcAgent>(new RtcAgent(
 		normalized_rtc_config,

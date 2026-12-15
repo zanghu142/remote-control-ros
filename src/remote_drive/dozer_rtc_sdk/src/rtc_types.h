@@ -176,7 +176,9 @@ struct RtcConfig {
 #else
 	bool use_NVDEC = false;
 #endif
-	std::string jetson_h264_encoder = "jetson";
+	// 编码后端：auto=按平台/可用性自动选择（Jetson→NVENC，其它→GStreamer）；
+	// 也可显式指定 jetson（NVENC）/ mpp / v4l2 / x264 / rasp（GStreamer 自动）。
+	std::string jetson_h264_encoder = "auto";
 
 	long ping_timeout = 2000;
 	long pong_timeout = 4000;  // unit: milliseconds

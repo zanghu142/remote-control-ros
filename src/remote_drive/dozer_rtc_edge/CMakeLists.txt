@@ -39,21 +39,10 @@ ament_target_dependencies(edge_support rclcpp)
 
 # 相机像素转换（UYVY/YUYV/NV12 -> I420）优先使用 CUDA；没有 CUDA Toolkit 的
 # 平台（如 RK3588）改用同一接口的 libyuv CPU 实现，两者只编译其一。
-if(NOT DEFINED DOZER_ENABLE_CUDA_CAMERA)
-  find_package(CUDAToolkit QUIET)
-  if(CUDAToolkit_FOUND)
-    set(DOZER_ENABLE_CUDA_CAMERA ON)
-  else()
-    set(DOZER_ENABLE_CUDA_CAMERA OFF)
-  endif()
-  set(DOZER_ENABLE_CUDA_CAMERA "${DOZER_ENABLE_CUDA_CAMERA}" CACHE BOOL
-    "Use the CUDA UYVY/YUYV/NV12 to I420 converter (otherwise libyuv on the CPU)")
-endif()
-if(DOZER_ENABLE_CUDA_CAMERA)
-  message(STATUS "dozer_rtc_edge: CUDA camera conversion enabled")
-else()
-  message(STATUS "dozer_rtc_edge: CUDA camera conversion disabled, using libyuv CPU conversion")
-endif()
+# 平台选择（与 dozer_rtc_sdk 共用同一份逻辑，详见 cmake/dozer_platform.cmake）。
+# DOZER_TARGET_PLATFORM=auto|jetson|rk3588|generic
+include(../../../cmake/dozer_platform.cmake)
+dozer_select_platform()
 
 set(edge_camera_sources
   src/camera/v4l2_camera.cpp

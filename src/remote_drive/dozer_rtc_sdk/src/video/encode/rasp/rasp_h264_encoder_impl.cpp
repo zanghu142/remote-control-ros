@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -169,6 +170,23 @@ RaspH264EncoderImpl::RaspH264EncoderImpl(
   if (rtc_config_.encode_params.bitrate_maxmum != 0) {
     bitrate_cap_bps_ = rtc_config_.encode_params.bitrate_maxmum;
   }
+
+  // 运行期编码后端：auto/rasp 表示按可用性自动选择；mpp/v4l2/x264 表示指定后端。
+  if (!rtc_config_.jetson_h264_encoder.empty()) {
+    backend_hint_ = rtc_config_.jetson_h264_encoder;
+    std::transform(backend_hint_.begin(), backend_hint_.end(),
+                   backend_hint_.begin(),
+                   [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  }
+  if (backend_hint_ != "auto" && backend_hint_ != "rasp" &&
+      backend_hint_ != "mpp" && backend_hint_ != "v4l2" &&
+      backend_hint_ != "x264") {
+    LOG_WARN("[WEBRTC] unknown encoder backend '%s', fallback to auto",
+             backend_hint_.c_str());
+    backend_hint_ = "auto";
+  }
+  LOG_INFO("[WEBRTC] rasp-gstreamer encoder backend hint: %s",
+           backend_hint_.c_str());
 
   const auto configured_playout_delay = ResolveConfiguredPlayoutDelay(
       rtc_config_.encode_params, "rasp-gstreamer");
@@ -902,8 +920,17 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
   const bool has_mpph264enc = has_element("mpph264enc");
 
   std::vector<PipelineCandidate> pipeline_candidates;
-  // 硬件优先；software_encoder_only_ 置位后只保留软件编码器。
-  if (!software_encoder_only_ && has_v4l2h264enc && has_v4l2convert) {
+  // 后端偏好（backend_hint_）决定允许哪些候选：
+  //   auto/rasp : 硬件优先，x264 兜底
+  //   mpp       : 只用 mpph264enc（不可用则降级 x264）
+  //   v4l2      : 只用 v4l2 类硬件编码器（不可用则降级 x264）
+  //   x264      : 只用软件编码器
+  // software_encoder_only_ 置位后（硬编启动失败）只保留软件编码器。
+  const bool allow_software = true;
+  const bool hw_allowed = !software_encoder_only_ && backend_hint_ != "x264";
+  const bool allow_v4l2 = hw_allowed && backend_hint_ != "mpp";
+  const bool allow_mpp = hw_allowed && backend_hint_ != "v4l2";
+  if (allow_v4l2 && has_v4l2h264enc && has_v4l2convert) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -918,7 +945,7 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
         PipelineCandidate{pipeline_desc.str(), "v4l2h264enc+v4l2convert", true,
                           false});
   }
-  if (!software_encoder_only_ && has_v4l2h264enc && has_videoconvert) {
+  if (allow_v4l2 && has_v4l2h264enc && has_videoconvert) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -933,7 +960,7 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
         PipelineCandidate{pipeline_desc.str(), "v4l2h264enc+videoconvert", true,
                           false});
   }
-  if (!software_encoder_only_ && has_nvv4l2h264enc && has_nvvidconv) {
+  if (allow_v4l2 && has_nvv4l2h264enc && has_nvvidconv) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -956,7 +983,7 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
         PipelineCandidate{pipeline_desc.str(), "nvv4l2h264enc+nvvidconv", true,
                           false});
   }
-  if (!software_encoder_only_ && has_mpph264enc) {
+  if (allow_mpp && has_mpph264enc) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -967,7 +994,7 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
     pipeline_candidates.push_back(
         PipelineCandidate{pipeline_desc.str(), "mpph264enc", true, false});
   }
-  if (has_x264enc && has_videoconvert) {
+  if (allow_software && has_x264enc && has_videoconvert) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -988,7 +1015,9 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
   if (pipeline_candidates.empty()) {
     LOG_ERROR(
         "[WEBRTC] no usable gstreamer H264 encoder pipeline candidates found "
-        "(need one of v4l2h264enc/nvv4l2h264enc/x264enc)");
+        "(backend=%s; need one of v4l2h264enc/nvv4l2h264enc/mpph264enc/x264enc "
+        "matching the configured backend)",
+        backend_hint_.c_str());
     return false;
   }
 
@@ -1032,6 +1061,14 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
     encoder_name_ = selected_candidate->name;
     LOG_INFO("[WEBRTC] rasp-gstreamer selected pipeline: %s (hardware=%d)",
              selected_candidate->name, selected_candidate->is_hardware);
+    // 显式指定 mpp/v4l2 却只拿到软件编码器时给出提示，避免误以为在用硬编。
+    if (!selected_candidate->is_hardware &&
+        (backend_hint_ == "mpp" || backend_hint_ == "v4l2")) {
+      LOG_WARN(
+          "[WEBRTC] backend=%s requested a hardware encoder but only software "
+          "is available on this host, falling back to %s",
+          backend_hint_.c_str(), selected_candidate->name);
+    }
   }
 
   GstElement* appsrc_element = gst_bin_get_by_name(GST_BIN(pipeline_), "src");
