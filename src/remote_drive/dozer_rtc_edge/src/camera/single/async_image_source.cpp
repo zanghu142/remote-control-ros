@@ -35,6 +35,7 @@ struct OwnedCameraFrame {
   size_t stride_bytes = 0;
   const uint8_t* data = nullptr;
   size_t data_size = 0;
+  int dma_buf_fd = -1;
   std::shared_ptr<V4l2CameraDevice> device;
   V4l2CameraDevice::CapturedFrame captured_frame;
 };
@@ -154,6 +155,7 @@ bool CameraFrameSubscription::WaitNext(
   frame->stride_bytes = source_frame->stride_bytes;
   frame->data = source_frame->data;
   frame->data_size = source_frame->data_size;
+  frame->dma_buf_fd = source_frame->dma_buf_fd;
   frame->owner_ = source_frame;
   frame->device_owner_ = source_frame->device;
   frame->mmap_backed_ = true;
@@ -272,6 +274,7 @@ struct AsyncCameraImageSource::Impl {
         frame->stride_bytes = device->bytes_per_line();
         frame->data = captured_frame.data;
         frame->data_size = captured_frame.bytes_used;
+        frame->dma_buf_fd = captured_frame.dma_buf_fd;
         frame->device = device;
         frame->captured_frame = captured_frame;
         frame_guard.Release();

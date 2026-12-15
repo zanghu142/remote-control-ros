@@ -39,7 +39,29 @@ class RgaI420Downscaler {
                int dst_height,
                std::string* error_message);
 
+  // 零拷贝版本：src_fd 是相机 V4L2 缓冲导出的 dma-buf fd，RGA 直接读取，
+  // 省去把整帧（1920x1080 UYVY 约 4.1MB）拷进 dma32 缓冲的开销。
+  bool ConvertFromDmaBuf(int src_fd,
+                         uint32_t pixel_format,
+                         int src_width,
+                         int src_height,
+                         uint8_t* dst,
+                         int dst_width,
+                         int dst_height,
+                         std::string* error_message);
+
  private:
+  // 指针路径与 dma-buf 路径共用的 RGA 处理：src_fd 为源 dma-buf，
+  // dst 为紧密 I420 输出（从内部 dma32 缓冲拷出）。
+  bool ConvertFdToI420Locked(int src_fd,
+                             uint32_t pixel_format,
+                             int src_width,
+                             int src_height,
+                             uint8_t* dst,
+                             int dst_width,
+                             int dst_height,
+                             std::string* error_message);
+
   struct Impl;
   Impl* impl_ = nullptr;
 };

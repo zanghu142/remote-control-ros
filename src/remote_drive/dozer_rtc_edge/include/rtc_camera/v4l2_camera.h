@@ -24,6 +24,9 @@ class V4l2CameraDevice {
     const uint8_t* data = nullptr;
     size_t bytes_used = 0;
     uint32_t buffer_index = 0;
+    // 该帧所在 V4L2 缓冲导出的 dma-buf fd（-1 表示驱动不支持 EXPBUF）。
+    // 供 RGA 等硬件模块零拷贝使用，生命周期与采集缓冲一致。
+    int dma_buf_fd = -1;
   };
 
   ~V4l2CameraDevice();
@@ -73,6 +76,7 @@ class V4l2CameraDevice {
   struct MappedBuffer {
     void* start = nullptr;
     size_t length = 0;
+    int dma_buf_fd = -1;
   };
 
   int fd_ = -1;
@@ -80,6 +84,8 @@ class V4l2CameraDevice {
   bool streaming_started_ = false;
   bool multiplanar_ = false;
   uint32_t num_planes_ = 1;
+  // EXPBUF 失败只提示一次，避免每路相机刷屏。
+  bool has_logged_expbuf_failure_ = false;
   std::string device_path_;
   v4l2_format format_{};
   std::vector<MappedBuffer> buffers_;

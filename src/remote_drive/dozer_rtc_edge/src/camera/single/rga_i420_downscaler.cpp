@@ -182,17 +182,6 @@ bool RgaI420Downscaler::Convert(const uint8_t* src,
   if (src == nullptr || dst == nullptr) {
     return fail("RGA source or destination buffer is null");
   }
-  if (!IsSupportedPixelFormat(pixel_format)) {
-    return fail("RGA does not support this camera pixel format");
-  }
-  if (src_width <= 0 || src_height <= 0 || dst_width <= 0 || dst_height <= 0) {
-    return fail("RGA frame geometry is invalid");
-  }
-  const int rga_src_format = ToRgaFormat(pixel_format);
-  if (rga_src_format == RK_FORMAT_UNKNOWN) {
-    return fail("RGA pixel format mapping failed");
-  }
-
   const size_t minimum_src_stride =
       static_cast<size_t>(src_width) * BytesPerPixel(pixel_format);
   if (src_stride_bytes < minimum_src_stride) {
@@ -205,22 +194,83 @@ bool RgaI420Downscaler::Convert(const uint8_t* src,
   if (src_size < src_bytes) {
     return fail("RGA source buffer is smaller than one image");
   }
-  const size_t dst_bytes =
-      static_cast<size_t>(dst_width) * static_cast<size_t>(dst_height) * 3 / 2;
 
   if (!impl_->src.Ensure(src_bytes, error_message)) {
     return false;
   }
+  // 相机帧 -> dma32 源缓冲（RGA 需要 4GB 以下可映射的物理内存）。
+  std::memcpy(impl_->src.addr, src, src_bytes);
+  // 之后与零拷贝路径共用同一段 RGA 处理逻辑。
+  return ConvertFdToI420Locked(impl_->src.fd, pixel_format, src_width,
+                               src_height, dst, dst_width, dst_height,
+                               error_message);
+}
+
+bool RgaI420Downscaler::ConvertFromDmaBuf(int src_fd,
+                                          uint32_t pixel_format,
+                                          int src_width,
+                                          int src_height,
+                                          uint8_t* dst,
+                                          int dst_width,
+                                          int dst_height,
+                                          std::string* error_message) {
+  if (!Supported()) {
+    if (error_message != nullptr) {
+      *error_message = "RGA is not available: " + impl_->reason;
+    }
+    return false;
+  }
+  if (src_fd < 0) {
+    if (error_message != nullptr) {
+      *error_message = "RGA source dma-buf fd is invalid";
+    }
+    return false;
+  }
+  if (dst == nullptr) {
+    if (error_message != nullptr) {
+      *error_message = "RGA destination buffer is null";
+    }
+    return false;
+  }
+  // 零拷贝：RGA 直接读取相机 dma-buf，不做源拷贝。
+  return ConvertFdToI420Locked(src_fd, pixel_format, src_width, src_height, dst,
+                               dst_width, dst_height, error_message);
+}
+
+bool RgaI420Downscaler::ConvertFdToI420Locked(int src_fd,
+                                              uint32_t pixel_format,
+                                              int src_width,
+                                              int src_height,
+                                              uint8_t* dst,
+                                              int dst_width,
+                                              int dst_height,
+                                              std::string* error_message) {
+  const auto fail = [error_message](const std::string& message) {
+    if (error_message != nullptr) {
+      *error_message = message;
+    }
+    return false;
+  };
+
+  if (!IsSupportedPixelFormat(pixel_format)) {
+    return fail("RGA does not support this camera pixel format");
+  }
+  if (src_width <= 0 || src_height <= 0 || dst_width <= 0 || dst_height <= 0) {
+    return fail("RGA frame geometry is invalid");
+  }
+  const int rga_src_format = ToRgaFormat(pixel_format);
+  if (rga_src_format == RK_FORMAT_UNKNOWN) {
+    return fail("RGA pixel format mapping failed");
+  }
+  const size_t dst_bytes =
+      static_cast<size_t>(dst_width) * static_cast<size_t>(dst_height) * 3 / 2;
   if (!impl_->dst.Ensure(dst_bytes, error_message)) {
     return false;
   }
 
-  // 相机帧 -> dma32 源缓冲（RGA 需要 4GB 以下可映射的物理内存）。
-  std::memcpy(impl_->src.addr, src, src_bytes);
-
   rga_buffer_t empty;
   memset(&empty, 0, sizeof(empty));
-  rga_buffer_t rga_src = wrapbuffer_fd(impl_->src.fd, src_width, src_height,
+  rga_buffer_t rga_src = wrapbuffer_fd(src_fd, src_width, src_height,
                                        rga_src_format, src_width, src_height);
   rga_buffer_t rga_dst = wrapbuffer_fd(impl_->dst.fd, dst_width, dst_height,
                                        RK_FORMAT_YCbCr_420_P, dst_width,

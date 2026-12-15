@@ -23,6 +23,8 @@ struct CameraFrame {
   size_t stride_bytes = 0;
   const uint8_t* data = nullptr;
   size_t data_size = 0;
+  // 相机缓冲导出的 dma-buf fd（-1 表示不可用）。硬件零拷贝转换使用。
+  int dma_buf_fd = -1;
 
   bool empty() const;
 

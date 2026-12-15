@@ -98,6 +98,10 @@ void V4l2CameraDevice::Close() {
     if (buffer.start && buffer.length > 0) {
       munmap(buffer.start, buffer.length);
     }
+    if (buffer.dma_buf_fd >= 0) {
+      close(buffer.dma_buf_fd);
+      buffer.dma_buf_fd = -1;
+    }
   }
   buffers_.clear();
 
@@ -154,6 +158,8 @@ bool V4l2CameraDevice::DequeueReadyCapturedFrame(CapturedFrame* frame) {
     frame->bytes_used = buffers_[buffer.index].length;
   }
   frame->buffer_index = buffer.index;
+  // 供 RGA 等硬件模块零拷贝使用；驱动不支持 EXPBUF 时为 -1。
+  frame->dma_buf_fd = buffers_[buffer.index].dma_buf_fd;
   return true;
 }
 
@@ -248,6 +254,7 @@ void V4l2CameraDevice::RequeueCapturedFrame(CapturedFrame* frame) {
   frame->data = nullptr;
   frame->bytes_used = 0;
   frame->buffer_index = 0;
+  frame->dma_buf_fd = -1;
 }
 
 v4l2_buf_type V4l2CameraDevice::buffer_type() const {
@@ -474,6 +481,24 @@ void V4l2CameraDevice::InitMmap(int requested_count) {
     if (buffers_[i].start == MAP_FAILED) {
       buffers_[i].start = nullptr;
       throw std::runtime_error("mmap failed: " + std::string(strerror(errno)));
+    }
+
+    // 尝试把采集缓冲导出为 dma-buf，供 RGA 零拷贝使用。
+    // 失败不影响采集（退化为虚拟地址路径），仅记录一次原因。
+    v4l2_exportbuffer export_buffer;
+    memset(&export_buffer, 0, sizeof(export_buffer));
+    export_buffer.type = buffer_type();
+    export_buffer.index = i;
+    export_buffer.plane = 0;
+    export_buffer.flags = O_RDWR | O_CLOEXEC;
+    if (Xioctl(fd_, VIDIOC_EXPBUF, &export_buffer) == 0) {
+      buffers_[i].dma_buf_fd = export_buffer.fd;
+    } else if (!has_logged_expbuf_failure_) {
+      has_logged_expbuf_failure_ = true;
+      rtc_logging::LogInfo(
+          std::string("camera ") + device_path_ +
+          " VIDIOC_EXPBUF unavailable (" + strerror(errno) +
+          "); hardware zero-copy disabled, falling back to memory copy");
     }
   }
 }

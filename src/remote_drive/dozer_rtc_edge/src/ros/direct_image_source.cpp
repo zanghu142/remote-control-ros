@@ -131,12 +131,18 @@ void DirectImageSource::Run(size_t index) {
       std::string error;
       cv::Mat small(kHeight * 3 / 2, kWidth, CV_8UC1);
 #if defined(DOZER_CAMERA_USE_RGA)
-      if (!rga_downscaler.Convert(raw.data, raw.data_size, raw.pixel_format,
-                                  static_cast<int>(raw.width),
-                                  static_cast<int>(raw.height), raw.stride_bytes,
-                                  small.data, kWidth, kHeight, &error)) {
-        throw std::runtime_error(error);
-      }
+      // 有 dma-buf 时走零拷贝（RGA 直接读相机缓冲），否则退化为拷贝路径。
+      const bool converted_ok =
+          raw.dma_buf_fd >= 0
+              ? rga_downscaler.ConvertFromDmaBuf(
+                    raw.dma_buf_fd, raw.pixel_format,
+                    static_cast<int>(raw.width), static_cast<int>(raw.height),
+                    small.data, kWidth, kHeight, &error)
+              : rga_downscaler.Convert(
+                    raw.data, raw.data_size, raw.pixel_format,
+                    static_cast<int>(raw.width), static_cast<int>(raw.height),
+                    raw.stride_bytes, small.data, kWidth, kHeight, &error);
+      if (!converted_ok) throw std::runtime_error(error);
 #else
       rtc_camera::single::ConvertedCameraFrame converted;
       if (!converter.ConvertToI420(raw, &converted, &error)) throw std::runtime_error(error);
