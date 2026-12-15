@@ -2,6 +2,9 @@
 #include "dozer_rtc_edge/shared_camera_frame.h"
 #include "rtc_camera/single/async_image_source.h"
 #include "rtc_camera/single/frame_converter.h"
+#if defined(DOZER_CAMERA_USE_RGA)
+#include "rtc_camera/single/rga_i420_downscaler.h"
+#endif
 #include <libyuv.h>
 #include <cstring>
 #include <stdexcept>
@@ -112,16 +115,31 @@ void DirectImageSource::Run(size_t index) {
   try {
     auto& input = *inputs_[index];
     rtc_camera::single::CameraFrameConverter converter;
+#if defined(DOZER_CAMERA_USE_RGA)
+    // Rockchip 平台：RGA 一次完成「格式转换 + 降采样」，替代下面的 CPU 两步。
+    rtc_camera::single::RgaI420Downscaler rga_downscaler;
+    if (!rga_downscaler.Supported()) {
+      throw std::runtime_error("RGA pixel conversion is not available on this host");
+    }
+#endif
     while (!stopped_) {
       rtc_camera::single::CameraFrame raw;
       if (!input.subscription->WaitNext(&raw, std::chrono::milliseconds(100))) {
         if (input.capture->failed()) throw std::runtime_error(input.capture->error_message());
         continue;
       }
-      rtc_camera::single::ConvertedCameraFrame converted;
       std::string error;
-      if (!converter.ConvertToI420(raw, &converted, &error)) throw std::runtime_error(error);
       cv::Mat small(kHeight * 3 / 2, kWidth, CV_8UC1);
+#if defined(DOZER_CAMERA_USE_RGA)
+      if (!rga_downscaler.Convert(raw.data, raw.data_size, raw.pixel_format,
+                                  static_cast<int>(raw.width),
+                                  static_cast<int>(raw.height), raw.stride_bytes,
+                                  small.data, kWidth, kHeight, &error)) {
+        throw std::runtime_error(error);
+      }
+#else
+      rtc_camera::single::ConvertedCameraFrame converted;
+      if (!converter.ConvertToI420(raw, &converted, &error)) throw std::runtime_error(error);
       if (libyuv::I420Scale(converted.data, converted.stride_y,
               converted.data + converted.stride_y * converted.height, converted.stride_u,
               converted.data + converted.stride_y * converted.height +
@@ -132,6 +150,7 @@ void DirectImageSource::Run(size_t index) {
               kWidth, kHeight, libyuv::kFilterBox) != 0) {
         throw std::runtime_error("Direct camera I420 resize failed");
       }
+#endif
       const auto wall_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
           std::chrono::system_clock::now().time_since_epoch()).count();
         const int64_t age_us = SteadyMicros() - raw.timestamp_us;

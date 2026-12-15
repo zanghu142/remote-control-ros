@@ -56,6 +56,12 @@ if(DOZER_ENABLE_CUDA_CAMERA)
   enable_language(CUDA)
   find_package(CUDAToolkit REQUIRED)
   list(APPEND edge_camera_sources src/camera/single/uyvy_to_i420_cuda.cu)
+elseif(DOZER_ENABLE_RGA_CAMERA)
+  # Rockchip RGA：主路径用 RGA 一次完成格式转换 + 降采样。
+  # 仍保留 libyuv CPU 实现，供 frame_converter（ROS 图像回退路径）使用。
+  list(APPEND edge_camera_sources
+    src/camera/single/rga_i420_downscaler.cpp
+    src/camera/single/uyvy_to_i420_cpu.cpp)
 else()
   list(APPEND edge_camera_sources src/camera/single/uyvy_to_i420_cpu.cpp)
 endif()
@@ -64,6 +70,10 @@ target_link_libraries(edge_direct_camera PUBLIC edge_support dozer_media_vendor:
 if(DOZER_ENABLE_CUDA_CAMERA)
   target_link_libraries(edge_direct_camera PUBLIC CUDA::cudart)
   target_compile_options(edge_direct_camera PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--expt-relaxed-constexpr>)
+elseif(DOZER_ENABLE_RGA_CAMERA)
+  target_include_directories(edge_direct_camera PRIVATE "${DOZER_RGA_INCLUDE_DIR}")
+  target_link_libraries(edge_direct_camera PRIVATE "${DOZER_RGA_LIB}")
+  target_compile_definitions(edge_direct_camera PRIVATE DOZER_CAMERA_USE_RGA=1)
 endif()
 
 add_executable(rtc_edge
