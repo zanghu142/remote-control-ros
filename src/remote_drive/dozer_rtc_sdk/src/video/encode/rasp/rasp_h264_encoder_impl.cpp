@@ -515,7 +515,24 @@ bool RaspH264EncoderImpl::InitializePipelineLocked(unsigned int width,
     return false;
   }
 
-  return LaunchPipelineLocked(width, height);
+  if (LaunchPipelineLocked(width, height)) {
+    return true;
+  }
+
+  // 硬件编码管线（mpph264enc / v4l2h264enc / nvv4l2h264enc）在此平台启动失败时，
+  // 降级到软件编码器再试一次：宁可多花 CPU，也不让整条 RTC 视频链路不可用。
+  if (!software_encoder_only_) {
+    software_encoder_only_ = true;
+    LOG_WARN(
+        "[WEBRTC] hardware H.264 encoder pipeline failed to start, retry with "
+        "software encoder");
+    DestroyPipelineLocked();
+    if (!InitializeInputBufferPoolLocked(input_buffer_size)) {
+      return false;
+    }
+    return LaunchPipelineLocked(width, height);
+  }
+  return false;
 }
 
 bool RaspH264EncoderImpl::InitializeInputBufferPoolLocked(size_t buffer_size) {
@@ -881,9 +898,12 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
   const bool has_nvv4l2h264enc = has_element("nvv4l2h264enc");
   const bool has_nvvidconv = has_element("nvvidconv");
   const bool has_x264enc = has_element("x264enc");
+  // Rockchip MPP 硬件编码器，直接接受 I420，无需格式转换。
+  const bool has_mpph264enc = has_element("mpph264enc");
 
   std::vector<PipelineCandidate> pipeline_candidates;
-  if (has_v4l2h264enc && has_v4l2convert) {
+  // 硬件优先；software_encoder_only_ 置位后只保留软件编码器。
+  if (!software_encoder_only_ && has_v4l2h264enc && has_v4l2convert) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -898,7 +918,7 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
         PipelineCandidate{pipeline_desc.str(), "v4l2h264enc+v4l2convert", true,
                           false});
   }
-  if (has_v4l2h264enc && has_videoconvert) {
+  if (!software_encoder_only_ && has_v4l2h264enc && has_videoconvert) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -913,7 +933,7 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
         PipelineCandidate{pipeline_desc.str(), "v4l2h264enc+videoconvert", true,
                           false});
   }
-  if (has_nvv4l2h264enc && has_nvvidconv) {
+  if (!software_encoder_only_ && has_nvv4l2h264enc && has_nvvidconv) {
     std::ostringstream pipeline_desc;
     pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
                   << "caps=video/x-raw,format=I420,width=" << width
@@ -935,6 +955,17 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
     pipeline_candidates.push_back(
         PipelineCandidate{pipeline_desc.str(), "nvv4l2h264enc+nvvidconv", true,
                           false});
+  }
+  if (!software_encoder_only_ && has_mpph264enc) {
+    std::ostringstream pipeline_desc;
+    pipeline_desc << "appsrc name=src is-live=true block=true max-buffers=2 format=time do-timestamp=true "
+                  << "caps=video/x-raw,format=I420,width=" << width
+                  << ",height=" << height << ",framerate=" << fps << "/1"
+                  << " ! mpph264enc name=enc"
+                  << " ! video/x-h264,stream-format=byte-stream,alignment=au"
+                  << " ! appsink name=sink sync=false drop=false max-buffers=4 processing-deadline=0";
+    pipeline_candidates.push_back(
+        PipelineCandidate{pipeline_desc.str(), "mpph264enc", true, false});
   }
   if (has_x264enc && has_videoconvert) {
     std::ostringstream pipeline_desc;
@@ -1054,6 +1085,24 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
   if (g_object_class_find_property(encoder_class, "bitrate") != nullptr) {
     g_object_set(G_OBJECT(encoder_element_), "bitrate",
                  runtime_bitrate, nullptr);
+  } else if (g_object_class_find_property(encoder_class, "bps") != nullptr) {
+    // Rockchip MPP（mpph264enc）用 bps/bps-max/bps-min 控制码率，单位 bit/s。
+    g_object_set(G_OBJECT(encoder_element_), "bps",
+                 static_cast<gint>(bitrate_bps_), nullptr);
+    if (g_object_class_find_property(encoder_class, "bps-max") != nullptr) {
+      g_object_set(G_OBJECT(encoder_element_), "bps-max",
+                   static_cast<gint>(peak_bitrate), nullptr);
+    }
+    if (control_rate != 0u &&
+        g_object_class_find_property(encoder_class, "bps-min") != nullptr) {
+      g_object_set(G_OBJECT(encoder_element_), "bps-min",
+                   static_cast<gint>(bitrate_floor_bps_ > 0u
+                                         ? bitrate_floor_bps_
+                                         : bitrate_bps_ / 2u),
+                   nullptr);
+    }
+    LOG_INFO("[WEBRTC] rasp-gstreamer apply bps=%u bps-max=%u", bitrate_bps_,
+             peak_bitrate);
   }
   if (control_rate == 0u &&
       g_object_class_find_property(encoder_class, "peak-bitrate") !=
@@ -1093,6 +1142,11 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
   if (g_object_class_find_property(encoder_class, "key-int-max") != nullptr) {
     g_object_set(G_OBJECT(encoder_element_), "key-int-max",
                  static_cast<guint>(std::max(1u, gop_size_)), nullptr);
+  }
+  if (g_object_class_find_property(encoder_class, "gop") != nullptr) {
+    // Rockchip MPP 的 GOP 属性：-1 表示按帧率推算，这里显式给关键帧间隔。
+    g_object_set(G_OBJECT(encoder_element_), "gop",
+                 static_cast<gint>(std::max(1u, gop_size_)), nullptr);
   }
   if (g_object_class_find_property(encoder_class, "repeat-sequence-header") !=
       nullptr) {

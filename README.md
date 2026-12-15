@@ -394,7 +394,7 @@ LPA3588）和 x86 开发机上构建，行为差异只体现在编码器和像�
 
 | 能力 | Jetson（JetPack 6） | 非 Jetson（RK3588 / x86） |
 |---|---|---|
-| H.264 编码 | NVENC（`jetson_h264_encoder=jetson`） | GStreamer：`v4l2h264enc`（有 V4L2 编码器时）否则 `x264enc` 软件编码 |
+| H.264 编码 | NVENC（`jetson_h264_encoder=jetson`） | GStreamer，按可用性依次尝试：`v4l2h264enc` → `nvv4l2h264enc` → **`mpph264enc`（Rockchip MPP 硬编）** → `x264enc`（软件） |
 | 相机像素转换 | CUDA 内核（`uyvy_to_i420_cuda.cu`） | libyuv CPU 实现（`uyvy_to_i420_cpu.cpp`） |
 | H.264 解码 | WebRTC 内置解码器 | WebRTC 内置解码器（不变） |
 | YOLO 感知 | TensorRT + CUDA（`.venv-gpu`） | **不可用**，需自带替代推理实现 |
@@ -427,6 +427,19 @@ ctest --test-dir build/dozer_rtc_sdk -R rtc_loopback --output-on-failure
 `rtc_loopback` 会在本机启动信令服务并完成一次真实的 H.264 视频收发，是验证该平台
 RTC 链路可用的最小测试。配置里继续写 `"jetson_h264_encoder": "jetson"` 也不会失败：
 没有 NVENC 时该值会被改写到 GStreamer 后端并输出一条警告。
+
+硬件编码管线（`mpph264enc` / `v4l2h264enc` / `nvv4l2h264enc`）在选中的平台上**启动失败时
+会自动降级**到软件编码器并只重试一次，日志输出
+`hardware H.264 encoder pipeline failed to start, retry with software encoder`，
+不会因为硬编不可用而中断整条视频链路。因此可以放心让默认配置优先使用硬编。
+
+编码器选择与参数可在 `~/.ros/log/*/rtc_agent.log` 中确认，例如在 RK3588 上：
+
+```text
+[W] jetson_h264_encoder=jetson is unavailable without the Jetson NVENC encoder, fallback to GStreamer encoder
+[I] rasp-gstreamer selected pipeline: mpph264enc (hardware=1)
+[I] rasp-gstreamer apply bps=300000 bps-max=450000
+```
 
 限制：本表以外的能力仍按 Jetson 环境描述；`dozer_perception` 的 TensorRT 推理、
 `setup_gpu_inference.sh` 的 `.venv-gpu` 仍只适用于 Jetson JetPack，非 Jetson 平台

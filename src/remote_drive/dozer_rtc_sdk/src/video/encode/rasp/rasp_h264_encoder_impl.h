@@ -113,6 +113,8 @@ class RaspH264EncoderImpl : public VideoEncoder {
   std::string encoder_name_ = "h264_rasp_v4l2";
   bool is_hardware_encoder_ = true;
   bool bitrate_property_uses_kbps_ = false;
+  // 硬件编码管线启动失败后置位，后续只用软件编码器，避免反复失败或整条视频链路中断。
+  bool software_encoder_only_ = false;
 
   bool has_reported_init_ = false;
   bool has_reported_error_ = false;
