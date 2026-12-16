@@ -96,28 +96,33 @@ def sigmoid(values):
     return 1.0 / (1.0 + np.exp(-values))
 
 
-def dfl_decode(box_dist, stride):
-    """[1,64,H,W] -> [H*W,4] xyxy（输入图像素坐标）。"""
+def dfl_decode(box_dist, stride, indices):
+    """只解码 indices 指定的 anchor：返回 (K,4) xyxy，输入图像素坐标。
+
+    关键优化：先按类别得分筛出 K 个候选，再对 K 个 anchor 做 softmax 与加权求和。
+    若对全部 8400 个 anchor 解码，实测耗时约 24 ms；K 通常为 0~数十，几乎免费。
+    """
     _, channels, height, width = box_dist.shape
     if channels != 4 * DFL_BINS:
         raise ValueError(f'unexpected DFL channels: {channels}')
-    # (1,4,16,H,W) -> 对 16 个 bin 做 softmax
-    dist = box_dist.reshape(1, 4, DFL_BINS, height, width)
-    dist = dist - dist.max(axis=2, keepdims=True)
-    exp = np.exp(dist)
-    prob = exp / exp.sum(axis=2, keepdims=True)
-    bins = np.arange(DFL_BINS, dtype=np.float32).reshape(1, 1, DFL_BINS, 1, 1)
-    # 4 边到网格中心的距离（以 stride 为单位）
-    distance = (prob * bins).sum(axis=2)[0]  # (4,H,W)
-    grid_y, grid_x = np.meshgrid(np.arange(height, dtype=np.float32) + 0.5,
-                                 np.arange(width, dtype=np.float32) + 0.5,
-                                 indexing='ij')
+    count = indices.size
+    if count == 0:
+        return np.empty((0, 4), dtype=np.float32)
+
+    # (1,4,16,H,W) -> (4,16,H*W)，仅取候选列
+    flat = box_dist.reshape(4, DFL_BINS, height * width)[:, :, indices]
+    flat = flat - flat.max(axis=1, keepdims=True)
+    exp = np.exp(flat)
+    prob = exp / exp.sum(axis=1, keepdims=True)
+    bins = np.arange(DFL_BINS, dtype=np.float32).reshape(1, DFL_BINS, 1)
+    distance = (prob * bins).sum(axis=1)                     # (4,K)
+    grid_y = (indices // width).astype(np.float32) + 0.5
+    grid_x = (indices % width).astype(np.float32) + 0.5
     x1 = (grid_x - distance[0]) * stride
     y1 = (grid_y - distance[1]) * stride
     x2 = (grid_x + distance[2]) * stride
     y2 = (grid_y + distance[3]) * stride
-    boxes = np.stack([x1, y1, x2, y2], axis=-1).reshape(-1, 4)
-    return boxes
+    return np.stack([x1, y1, x2, y2], axis=-1).astype(np.float32)
 
 
 class YoloRknnNode(Node):
@@ -131,7 +136,8 @@ class YoloRknnNode(Node):
         self.declare_parameter('max_detections', 300)
         self.declare_parameter('shm_prefix', 'dozer_camera_')
         self.declare_parameter('max_frame_age_sec', 0.2)
-        self.declare_parameter('npu_core', 'auto')
+        # -1 表示 auto；0/1/2 指定独占的 NPU 核心（多进程分核用）
+        self.declare_parameter('npu_core', -1)
         self.declare_parameter('input_dtype', 'uint8')
 
         model_path = Path(self.get_parameter('model_path').value)
@@ -146,14 +152,10 @@ class YoloRknnNode(Node):
 
         from rknnlite.api import RKNNLite
 
-        core = str(self.get_parameter('npu_core').value)
-        core_mask = RKNNLite.NPU_CORE_AUTO
-        if core == '0':
-            core_mask = RKNNLite.NPU_CORE_0
-        elif core == '1':
-            core_mask = RKNNLite.NPU_CORE_1
-        elif core == '2':
-            core_mask = RKNNLite.NPU_CORE_2
+        core = int(self.get_parameter('npu_core').value)
+        core_masks = {0: RKNNLite.NPU_CORE_0, 1: RKNNLite.NPU_CORE_1,
+                      2: RKNNLite.NPU_CORE_2}
+        core_mask = core_masks.get(core, RKNNLite.NPU_CORE_AUTO)
         self.rknn = RKNNLite(verbose=False)
         if self.rknn.load_rknn(self.model_path) != 0:
             raise RuntimeError(f'load_rknn failed: {self.model_path}')
@@ -188,19 +190,19 @@ class YoloRknnNode(Node):
 
         all_boxes, all_scores, all_classes = [], [], []
         for index, stride in enumerate(STRIDES):
-            box_dist = np.asarray(outputs[index * 3])
             cls_scores = np.asarray(outputs[index * 3 + 1])
-            boxes = dfl_decode(box_dist, stride)                    # (H*W,4)
             # 模型的类别输出已包含 sigmoid（实测范围 0.002~0.05），不要再套一层。
-            scores_map = cls_scores[0]                              # (80,H,W)
-            class_ids = scores_map.argmax(axis=0).reshape(-1)       # (H*W,)
-            scores = scores_map.max(axis=0).reshape(-1)             # (H*W,)
+            scores_map = cls_scores[0].reshape(cls_scores.shape[1], -1)  # (80,H*W)
+            class_ids = scores_map.argmax(axis=0)
+            scores = scores_map.max(axis=0)
             mask = scores >= self.confidence
             if not mask.any():
                 continue
-            all_boxes.append(boxes[mask])
-            all_scores.append(scores[mask])
-            all_classes.append(class_ids[mask])
+            selected = np.flatnonzero(mask)
+            boxes = dfl_decode(np.asarray(outputs[index * 3]), stride, selected)
+            all_boxes.append(boxes)
+            all_scores.append(scores[selected])
+            all_classes.append(class_ids[selected])
 
         if not all_boxes:
             return []
