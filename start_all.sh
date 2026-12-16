@@ -165,6 +165,11 @@ if [[ -n "$rtc_config" ]]; then
   printf 'Platform: %s, RTC config: %s\n' "$runtime_platform" "$rtc_config"
 fi
 
+# 车端固定使用 ROS_DOMAIN_ID=42（见 README），避免与开发机/其它机器人串流。
+# 已有的环境变量优先，便于临时切域调试。
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
+printf 'ROS_DOMAIN_ID=%s\n' "$ROS_DOMAIN_ID"
+
 modules=(camera camera_topics radar audio perception fusion tf rtc viewer)
 if [[ "$edge_only" == true ]]; then
   modules=(camera audio rtc)
