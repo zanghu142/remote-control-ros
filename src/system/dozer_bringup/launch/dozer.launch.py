@@ -4,9 +4,11 @@ import os
 import json
 from pathlib import Path
 
-from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import (get_package_prefix,
+                                         get_package_share_directory)
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, OpaqueFunction
+from launch.actions import (DeclareLaunchArgument, ExecuteProcess,
+                            IncludeLaunchDescription, OpaqueFunction)
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
@@ -25,12 +27,67 @@ def perception_camera_names(context):
      return names
 
 
+def resolve_perception_backend(context):
+    """决定感知后端：tensorrt（Jetson）或 rknn（RK3588 NPU）。
+
+    auto 的判定顺序：
+      1. 有 CUDA（/usr/local/cuda 存在）→ tensorrt
+      2. 否则若装了 RKNN 模型 → rknn
+      3. 都没有则报错，避免静默不启动感知。
+    """
+    requested = LaunchConfiguration('perception_backend').perform(context).lower()
+    if requested not in ('auto', 'tensorrt', 'rknn'):
+        raise RuntimeError(
+            'perception_backend must be auto, tensorrt or rknn, got: ' + requested)
+    if requested != 'auto':
+        return requested
+    share = get_package_share_directory('dozer_perception')
+    if os.path.isdir('/usr/local/cuda'):
+        return 'tensorrt'
+    if os.path.isfile(os.path.join(share, 'model', 'yolo11n_int8.rknn')):
+        return 'rknn'
+    raise RuntimeError(
+        'perception_backend=auto 无法判定：既无 CUDA（TensorRT 路径）'
+        '也无 RKNN 模型；请显式指定 perception_backend 或先准备模型')
+
+
 def create_perception_nodes(context):
      names = perception_camera_names(context)
      if not IfCondition(LaunchConfiguration('use_perception')).evaluate(context):
           return []
      parameters = os.path.join(get_package_share_directory('dozer_bringup'),
                                      'config', 'perception.yaml')
+     backend = resolve_perception_backend(context)
+     if backend == 'rknn':
+          # RK3588：单次推理无法跨核拆分，按 NPU 核数拆成多个进程各自绑核。
+          # 实测三进程吞吐比单进程提升约 2.8 倍。
+          # 说明：RKNN 推理库装在独立 venv 里（系统 python 没有 rknn-toolkit-lite2），
+          # 因此用 ExecuteProcess 指定 venv 解释器，而不是 ros2 run。
+          share = get_package_share_directory('dozer_perception')
+          model = os.path.join(share, 'model', 'yolo11n_int8.rknn')
+          if not os.path.isfile(model):
+                raise RuntimeError('RKNN model missing: ' + model)
+          node_script = os.path.join(
+                get_package_prefix('dozer_perception'), 'lib',
+                'dozer_perception', 'yolo_rknn_node.py')
+          python = os.environ.get('DOZER_RKNN_PYTHON',
+                                  '/home/neardi/workspace/.venv-rknn/bin/python')
+          workers = min(3, len(names))
+          nodes = []
+          for worker in range(workers):
+                subset = names[worker::workers]
+                nodes.append(ExecuteProcess(
+                    cmd=[python, node_script,
+                         '--camera-names=' + ','.join(subset),
+                         '--ros-args',
+                         '-r', '__node:=yolo_rknn_' + str(worker),
+                         '--params-file', parameters,
+                         '-p', 'model_path:=' + model,
+                         '-p', 'npu_core:=' + str(worker),
+                         '-p', 'input_dtype:=uint8'],
+                    name='yolo_rknn_' + str(worker),
+                    output='screen'))
+          return nodes
      if LaunchConfiguration('image_backend').perform(context) == 'shm':
           return [Node(package='dozer_perception', executable='yolo_batch_node.py',
                        name='yolo_batch', output='screen',
@@ -107,6 +164,8 @@ def generate_launch_description():
                               description='启动 YOLO 图像检测'),
      DeclareLaunchArgument('perception_cameras', default_value='front_left,front_right',
                      description='YOLO 相机名单，逗号分隔，可选 front_left,front_right,front,rear,left,right'),
+     DeclareLaunchArgument('perception_backend', default_value='auto',
+                     description='感知后端：auto（按平台判定）/ tensorrt（Jetson）/ rknn（RK3588 NPU）'),
         DeclareLaunchArgument('use_fusion', default_value='false',
                               description='启动雷达相机融合'),
         DeclareLaunchArgument('use_viewer', default_value='false',

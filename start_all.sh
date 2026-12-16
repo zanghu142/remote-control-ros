@@ -31,6 +31,25 @@ existing=keep
 policy_argument=''
 perception_cameras=front_left,front_right,front,rear,left,right
 perception_argument=false
+# auto：按平台自动判定（有 CUDA → tensorrt，否则有 RKNN 模型 → rknn）
+perception_backend=auto
+# 空表示按平台自动选择：RK3588 用 config-rk3588/rtc.cfg（相机映射不同）
+rtc_config=''
+
+# 运行期平台判定：与构建期 DOZER_TARGET_PLATFORM 对应，按硬件能力区分。
+# 相机设备映射随平台不同（Jetson GMSL 用 /dev/video0-5，RK3588 的 CIF 节点不同），
+# 因此 RTC 配置也要跟随平台选择，否则会在错误设备上打开失败。
+detect_platform() {
+  if [[ -d /usr/local/cuda ]]; then
+    printf 'jetson'
+    return 0
+  fi
+  if [[ -f "$workspace/src/perception/dozer_perception/model/yolo11n_int8.rknn" ]]; then
+    printf 'rk3588'
+    return 0
+  fi
+  printf 'generic'
+}
 radar_names=front_left,front_right,rear
 
 usage() {
@@ -47,6 +66,11 @@ usage() {
       '  --edge-only Start only direct-camera RTC edge and audio.' \
       '  --perception-cameras NAMES  Comma-separated YOLO cameras (default: all six).' \
       '                             Choices: front_left,front_right,front,rear,left,right.' \
+      '  --perception-backend NAME   Perception backend: auto|tensorrt|rknn.' \
+      '                             auto: CUDA present -> tensorrt, else RKNN model -> rknn.' \
+      '                             tensorrt = Jetson TensorRT, rknn = RK3588 NPU.' \
+      '  --rtc-config PATH           RTC config file. Default: platform-specific' \
+      '                             (RK3588 uses config-rk3588/rtc.cfg).' \
       '  --radar-names NAMES         Comma-separated radars (default: front_left,front_right,rear).'
   fi
   printf '%s\n' \
@@ -74,6 +98,16 @@ while (( $# > 0 )); do
       (( $# >= 2 )) || argument_error '--perception-cameras requires a camera list.'
       perception_cameras="$2"
       perception_argument=true
+      shift
+      ;;
+    --perception-backend)
+      (( $# >= 2 )) || argument_error '--perception-backend requires tensorrt, rknn or auto.'
+      perception_backend="$2"
+      shift
+      ;;
+    --rtc-config)
+      (( $# >= 2 )) || argument_error '--rtc-config requires a config file path.'
+      rtc_config="$2"
       shift
       ;;
     --radar-names)
@@ -120,6 +154,16 @@ for camera_name in "${selected_perception_cameras[@]}"; do
   [[ -z "${selected_camera_names[$camera_name]:-}" ]] || argument_error "Duplicate perception camera: $camera_name"
   selected_camera_names["$camera_name"]=true
 done
+
+# 按平台自动选择 RTC 配置：不同平台的相机设备映射不同，用错配置会打开失败。
+runtime_platform="$(detect_platform)"
+if [[ -z "$rtc_config" && "$runtime_platform" == "rk3588" \
+      && -f "$workspace/config-rk3588/rtc.cfg" ]]; then
+  rtc_config="$workspace/config-rk3588/rtc.cfg"
+fi
+if [[ -n "$rtc_config" ]]; then
+  printf 'Platform: %s, RTC config: %s\n' "$runtime_platform" "$rtc_config"
+fi
 
 modules=(camera camera_topics radar audio perception fusion tf rtc viewer)
 if [[ "$edge_only" == true ]]; then
@@ -220,7 +264,11 @@ prepare_launch() {
   local -a process_ids
   launch_command=(ros2 launch dozer_bringup dozer.launch.py use_camera:=false image_backend:=shm)
   launch_command+=("perception_cameras:=$perception_cameras")
+  launch_command+=("perception_backend:=$perception_backend")
   launch_command+=("radar_names:=$radar_names")
+  if [[ -n "$rtc_config" ]]; then
+    launch_command+=("rtc_config:=$rtc_config")
+  fi
   if [[ "$edge_only" == true ]]; then
     launch_command+=(use_radar:=false use_perception:=false use_fusion:=false
       use_static_tf:=false use_viewer:=false)
@@ -334,26 +382,59 @@ if [[ -z "$ros_setup" ]]; then
   exit 1
 fi
 if [[ "$edge_only" == false ]]; then
-  gpu_python="$workspace/.venv-gpu/bin/python"
-  # venv 里的 Python 小版本随机器不同，按实际目录查找 cuDNN 库。
-  cudnn_lib=''
-  for candidate in "$workspace"/.venv-gpu/lib/python3.*/site-packages/nvidia/cudnn/lib; do
-    if [[ -d "$candidate" ]]; then
-      cudnn_lib="$candidate"
-      break
+  # 判定感知后端：显式指定优先；auto 时按平台自动选择。
+  if [[ "$perception_backend" == "auto" ]]; then
+    if [[ -d /usr/local/cuda ]]; then
+      perception_backend=tensorrt
+    elif [[ -f "$workspace/src/perception/dozer_perception/model/yolo11n_int8.rknn" ]]; then
+      perception_backend=rknn
+    else
+      printf 'Cannot determine perception backend: no CUDA and no RKNN model found.\n' >&2
+      printf 'Pass --perception-backend tensorrt|rknn explicitly.\n' >&2
+      exit 1
     fi
-  done
-  if [[ ! -x "$gpu_python" ]]; then
-    printf 'Missing GPU Python environment. Run ./setup_gpu_inference.sh (Jetson/JetPack only);\n' >&2
-    printf 'on other platforms use ./start_edge.sh, which needs neither CUDA nor the model.\n' >&2
-    exit 1
   fi
-  if [[ -d "$cudnn_lib" ]]; then
-    export LD_LIBRARY_PATH="$cudnn_lib:${LD_LIBRARY_PATH:-}"
-  fi
-  if ! "$gpu_python" -c 'import cv2, numpy, ultralytics, torch; assert torch.cuda.is_available(); torch.backends.cudnn.enabled = False; assert torch.nn.functional.conv2d(torch.ones(1,1,4,4,device="cuda"), torch.ones(1,1,2,2,device="cuda")).is_cuda' >/dev/null 2>&1; then
-    printf 'GPU Python cannot execute CUDA convolution. Check PyTorch/cuDNN installation.\n' >&2
-    exit 1
+
+  if [[ "$perception_backend" == "rknn" ]]; then
+    # RK3588：用 RKNN 的独立 venv 解释器，不需要 .venv-gpu / CUDA / TensorRT 引擎。
+    rknn_model="$workspace/src/perception/dozer_perception/model/yolo11n_int8.rknn"
+    if [[ ! -f "$rknn_model" ]]; then
+      printf 'RKNN model missing: %s\n' "$rknn_model" >&2
+      printf 'Convert it first (see src/perception/dozer_perception/tools/).\n' >&2
+      exit 1
+    fi
+    rknn_python="${DOZER_RKNN_PYTHON:-$workspace/../.venv-rknn/bin/python}"
+    if [[ ! -x "$rknn_python" ]]; then
+      rknn_python="/home/neardi/workspace/.venv-rknn/bin/python"
+    fi
+    if [[ ! -x "$rknn_python" ]]; then
+      printf 'Missing RKNN Python environment (.venv-rknn, needs rknn-toolkit-lite2).\n' >&2
+      exit 1
+    fi
+    export DOZER_RKNN_PYTHON="$rknn_python"
+    printf 'Perception backend: rknn (RK3588 NPU), python=%s\n' "$rknn_python"
+  else
+    gpu_python="$workspace/.venv-gpu/bin/python"
+    # venv 里的 Python 小版本随机器不同，按实际目录查找 cuDNN 库。
+    cudnn_lib=''
+    for candidate in "$workspace"/.venv-gpu/lib/python3.*/site-packages/nvidia/cudnn/lib; do
+      if [[ -d "$candidate" ]]; then
+        cudnn_lib="$candidate"
+        break
+      fi
+    done
+    if [[ ! -x "$gpu_python" ]]; then
+      printf 'Missing GPU Python environment. Run ./setup_gpu_inference.sh (Jetson/JetPack only);\n' >&2
+      printf 'on other platforms use --perception-backend rknn or ./start_edge.sh.\n' >&2
+      exit 1
+    fi
+    if [[ -d "$cudnn_lib" ]]; then
+      export LD_LIBRARY_PATH="$cudnn_lib:${LD_LIBRARY_PATH:-}"
+    fi
+    if ! "$gpu_python" -c 'import cv2, numpy, ultralytics, torch; assert torch.cuda.is_available(); torch.backends.cudnn.enabled = False; assert torch.nn.functional.conv2d(torch.ones(1,1,4,4,device="cuda"), torch.ones(1,1,2,2,device="cuda")).is_cuda' >/dev/null 2>&1; then
+      printf 'GPU Python cannot execute CUDA convolution. Check PyTorch/cuDNN installation.\n' >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -372,12 +453,21 @@ set +u
 source "$workspace/install/setup.bash"
 set -u
 if [[ "$edge_only" == false ]]; then
-  model="$(ros2 pkg prefix --share dozer_perception)/model/best_int8_batch6.engine"
-  if [[ ! -f "$model" ]]; then
-    printf 'Missing INT8 TensorRT engine: %s\n' "$model" >&2
-    exit 1
+  if [[ "$perception_backend" == "rknn" ]]; then
+    # RKNN 路径：确认模型已安装即可，不需要 TensorRT 引擎与 .venv-gpu。
+    rknn_model="$(ros2 pkg prefix --share dozer_perception)/model/yolo11n_int8.rknn"
+    if [[ ! -f "$rknn_model" ]]; then
+      printf 'Missing RKNN model: %s\n' "$rknn_model" >&2
+      exit 1
+    fi
+  else
+    model="$(ros2 pkg prefix --share dozer_perception)/model/best_int8_batch6.engine"
+    if [[ ! -f "$model" ]]; then
+      printf 'Missing INT8 TensorRT engine: %s\n' "$model" >&2
+      exit 1
+    fi
+    export PATH="$workspace/.venv-gpu/bin:$PATH"
   fi
-  export PATH="$workspace/.venv-gpu/bin:$PATH"
 fi
 
 prepare_launch
