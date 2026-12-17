@@ -127,7 +127,10 @@ if(BUILD_TESTING)
     target_include_directories(${name} PRIVATE "${sdk}")
     target_link_libraries(${name} PRIVATE webrtc_dependencies)
     if(name STREQUAL "rtc_external_audio_device_tests")
-      target_sources(${name} PRIVATE "${sdk}/rtc_audio_echo_canceller.cpp")
+      target_sources(${name} PRIVATE
+        "${sdk}/rtc_audio_echo_canceller.cpp"
+        "${sdk}/log/log_manager.cpp")
+      target_link_libraries(${name} PRIVATE dozer_media_vendor::headers)
     endif()
     add_test(NAME ${name} COMMAND ${name})
   endforeach()
