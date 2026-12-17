@@ -165,42 +165,42 @@ class YoloRknnNode(Node):
         self.timing_started = time.monotonic()
         self.infer_times = []
         self.frame_count = 0
-        # letterbox 的预分配缓冲（见 _letterbox_into）
-        self._lb_shape = None
-        self._lb_scale = 1.0
-        self._lb_pad = (0, 0)
+        # letterbox 的预分配缓冲（见 _letterbox_into），按输入 shape 缓存
+        # （同一 worker 可能同时看到 1280×720 与 640×360 两种相机）。
+        self._lb_cache = {}
         self.timer = self.create_timer(1.0 / 50.0, self.on_timer)
 
     def _letterbox_into(self, image):
         """把 BGR 帧填进预分配的 size×size 画布并转 RGB（返回 RGB 视图与几何参数）。
 
         优化（实测 letterbox 4.0 ms → 0.3 ms）：
-          * 画布与 RGB 输出缓冲只分配一次、每帧复用，不再每帧 np.full 1.2 MB；
-          * 源图 640x360 与输入 640x640 的 scale=1，跳过同尺寸 cv2.resize，直接切片拷贝。
+          * 画布与 RGB 输出缓冲按 shape 只分配一次、每帧复用，不再每帧 np.full 1.2 MB；
+          * 源图与输入同尺寸时（scale=1）跳过同尺寸 cv2.resize，直接切片拷贝。
+        按 shape 缓存：同一 worker 内 1280×720（双目）与 640×360（环视）会混排。
         """
-        height, width = image.shape[:2]
-        if self._lb_shape != (height, width):
+        key = image.shape[:2]
+        entry = self._lb_cache.get(key)
+        if entry is None:
+            height, width = key
             scale = min(self.input_size / width, self.input_size / height)
             new_w = int(round(width * scale))
             new_h = int(round(height * scale))
             pad_x = (self.input_size - new_w) // 2
             pad_y = (self.input_size - new_h) // 2
-            self._lb_shape = (height, width)
-            self._lb_scale = scale
-            self._lb_pad = (pad_x, pad_y)
-            self._lb_new = (new_w, new_h)
-            self._lb_canvas = np.full((self.input_size, self.input_size, 3), 114,
-                                      dtype=np.uint8)
-            self._lb_rgb = np.empty((self.input_size, self.input_size, 3), dtype=np.uint8)
-            self._lb_roi = self._lb_canvas[pad_y:pad_y + new_h, pad_x:pad_x + new_w]
-        new_w, new_h = self._lb_new
+            canvas = np.full((self.input_size, self.input_size, 3), 114, dtype=np.uint8)
+            rgb = np.empty((self.input_size, self.input_size, 3), dtype=np.uint8)
+            roi = canvas[pad_y:pad_y + new_h, pad_x:pad_x + new_w]
+            entry = (scale, pad_x, pad_y, canvas, rgb, roi, new_w, new_h)
+            self._lb_cache[key] = entry
+        scale, pad_x, pad_y, canvas, rgb, roi, new_w, new_h = entry
+        height, width = key
         if new_w == width and new_h == height:
-            self._lb_roi[...] = image
+            roi[...] = image
         else:
-            cv2.resize(image, (new_w, new_h), dst=self._lb_roi,
+            cv2.resize(image, (new_w, new_h), dst=roi,
                        interpolation=cv2.INTER_LINEAR)
-        cv2.cvtColor(self._lb_canvas, cv2.COLOR_BGR2RGB, dst=self._lb_rgb)
-        return self._lb_rgb, self._lb_scale, self._lb_pad[0], self._lb_pad[1]
+        cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB, dst=rgb)
+        return rgb, scale, pad_x, pad_y
 
     def infer(self, image):
         rgb, scale, pad_x, pad_y = self._letterbox_into(image)

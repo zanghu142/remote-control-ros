@@ -16,6 +16,9 @@ class DirectImageSource;
 struct DualCameraStreamingModuleOptions {
   std::string left_device = "/dev/video0";
   std::string right_device = "/dev/video1";
+  // 每路输出尺寸；双目由两路 1280×720 横向拼接（2560×720）。
+  int output_width = 1280;
+  int output_height = 720;
 };
 
 class DualCameraStreamingModule {

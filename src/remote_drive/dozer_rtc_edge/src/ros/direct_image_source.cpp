@@ -11,8 +11,6 @@
 
 namespace rtc_edge {
 namespace {
-constexpr int kWidth = 640;
-constexpr int kHeight = 360;
 
 int64_t SteadyMicros() {
   return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -43,6 +41,46 @@ cv::Mat StitchI420(const cv::Mat& left, const cv::Mat& right) {
   return output;
 }
 
+namespace {
+// 一行内做列交错：偶数列取左眼、奇数列取右眼（按 16 位读写，结果同逐字节赋值）。
+void InterleaveRows(const uint8_t* left, const uint8_t* right, uint8_t* out,
+                    int rows, int cols) {
+  for (int y = 0; y < rows; ++y) {
+    const auto* l = reinterpret_cast<const uint16_t*>(
+        left + static_cast<size_t>(y) * cols);
+    const auto* r = reinterpret_cast<const uint16_t*>(
+        right + static_cast<size_t>(y) * cols);
+    auto* o = reinterpret_cast<uint16_t*>(out + static_cast<size_t>(y) * cols);
+    for (int k = 0; k < cols / 2; ++k) {
+      // 小端：低字节是偶数列（取左眼），高字节是奇数列（取右眼）。
+      o[k] = static_cast<uint16_t>((l[k] & 0x00FFu) | (r[k] & 0xFF00u));
+    }
+  }
+}
+}  // namespace
+
+cv::Mat InterleaveI420(const cv::Mat& left, const cv::Mat& right) {
+  if (left.empty() || left.type() != CV_8UC1 || right.type() != CV_8UC1 ||
+      left.size() != right.size() || left.rows % 3 || left.cols % 2 ||
+      !left.isContinuous() || !right.isContinuous()) {
+    throw std::invalid_argument("Invalid stereo I420 planes");
+  }
+  const int height = left.rows * 2 / 3;
+  const int width = left.cols;
+  cv::Mat output(left.rows, left.cols, CV_8UC1);
+  const size_t y_size = static_cast<size_t>(width) * height;
+  const int chroma_width = width / 2;
+  const int chroma_height = height / 2;
+
+  InterleaveRows(left.data, right.data, output.data, height, width);
+  InterleaveRows(left.data + y_size, right.data + y_size, output.data + y_size,
+                 chroma_height, chroma_width);
+  InterleaveRows(left.data + y_size + y_size / 4,
+                 right.data + y_size + y_size / 4,
+                 output.data + y_size + y_size / 4, chroma_height, chroma_width);
+  return output;
+}
+
 struct DirectImageSource::Input {
   std::unique_ptr<rtc_camera::single::AsyncCameraImageSource> capture;
   std::shared_ptr<rtc_camera::single::CameraFrameSubscription> subscription;
@@ -53,7 +91,13 @@ struct DirectImageSource::Input {
 };
 
 DirectImageSource::DirectImageSource(const std::vector<std::string>& devices,
-                                     const std::vector<std::string>& camera_names) {
+                                     const std::vector<std::string>& camera_names,
+                                     int output_width, int output_height)
+    : output_width_(output_width), output_height_(output_height) {
+  if (output_width <= 0 || output_height <= 0 || output_width % 2 != 0 ||
+      output_height % 2 != 0) {
+    throw std::invalid_argument("Direct camera output size must be positive and even");
+  }
   if (devices.empty() || devices.size() > 2 || devices.size() != camera_names.size()) {
     throw std::invalid_argument("Expected one or two direct cameras");
   }
@@ -72,7 +116,7 @@ DirectImageSource::DirectImageSource(const std::vector<std::string>& devices,
       input->capture = std::make_unique<rtc_camera::single::AsyncCameraImageSource>(options);
       input->subscription = input->capture->Subscribe(1);
         input->writer = std::make_unique<SharedCameraWriter>(
-          "dozer_camera_" + input->name, kWidth * kHeight * 3 / 2);
+          "dozer_camera_" + input->name, output_width_ * output_height_ * 3 / 2);
       inputs_.push_back(std::move(input));
     }
     for (size_t index = 0; index < inputs_.size(); ++index) {
@@ -129,7 +173,7 @@ void DirectImageSource::Run(size_t index) {
         continue;
       }
       std::string error;
-      cv::Mat small(kHeight * 3 / 2, kWidth, CV_8UC1);
+      cv::Mat small(output_height_ * 3 / 2, output_width_, CV_8UC1);
 #if defined(DOZER_CAMERA_USE_RGA)
       // 有 dma-buf 时走零拷贝（RGA 直接读相机缓冲），否则退化为拷贝路径。
       const bool converted_ok =
@@ -137,11 +181,11 @@ void DirectImageSource::Run(size_t index) {
               ? rga_downscaler.ConvertFromDmaBuf(
                     raw.dma_buf_fd, raw.pixel_format,
                     static_cast<int>(raw.width), static_cast<int>(raw.height),
-                    small.data, kWidth, kHeight, &error)
+                    small.data, output_width_, output_height_, &error)
               : rga_downscaler.Convert(
                     raw.data, raw.data_size, raw.pixel_format,
                     static_cast<int>(raw.width), static_cast<int>(raw.height),
-                    raw.stride_bytes, small.data, kWidth, kHeight, &error);
+                    raw.stride_bytes, small.data, output_width_, output_height_, &error);
       if (!converted_ok) throw std::runtime_error(error);
 #else
       rtc_camera::single::ConvertedCameraFrame converted;
@@ -150,10 +194,10 @@ void DirectImageSource::Run(size_t index) {
               converted.data + converted.stride_y * converted.height, converted.stride_u,
               converted.data + converted.stride_y * converted.height +
                   converted.stride_u * (converted.height / 2), converted.stride_v,
-              converted.width, converted.height, small.data, kWidth,
-              small.data + kWidth * kHeight, kWidth / 2,
-              small.data + kWidth * kHeight * 5 / 4, kWidth / 2,
-              kWidth, kHeight, libyuv::kFilterBox) != 0) {
+              converted.width, converted.height, small.data, output_width_,
+              small.data + output_width_ * output_height_, output_width_ / 2,
+              small.data + output_width_ * output_height_ * 5 / 4, output_width_ / 2,
+              output_width_, output_height_, libyuv::kFilterBox) != 0) {
         throw std::runtime_error("Direct camera I420 resize failed");
       }
 #endif
@@ -162,7 +206,7 @@ void DirectImageSource::Run(size_t index) {
         const int64_t age_us = SteadyMicros() - raw.timestamp_us;
         if (age_us < 0 || age_us > 200000) continue;
         const uint64_t timestamp_ns = wall_ns - age_us * 1000;
-      if (input.writer) input.writer->Publish(small.data, small.total(), kWidth, kHeight,
+      if (input.writer) input.writer->Publish(small.data, small.total(), output_width_, output_height_,
                                              timestamp_ns, input.name);
       {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -203,7 +247,7 @@ bool DirectImageSource::TakeI420(cv::Mat* output, std::chrono::milliseconds time
       inputs_[delta < 0 ? 0 : 1]->latest.release();
       return false;
     }
-    *output = StitchI420(inputs_[0]->latest, inputs_[1]->latest);
+    *output = InterleaveI420(inputs_[0]->latest, inputs_[1]->latest);
     for (auto& input : inputs_) input->latest.release();
   } else {
     *output = std::move(inputs_[0]->latest);

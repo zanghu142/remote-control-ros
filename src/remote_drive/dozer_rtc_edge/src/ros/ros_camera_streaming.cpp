@@ -5,6 +5,7 @@
 #include "rtc_edge/camera_video_sources.h"
 #include "rtc_camera/single/frame_converter.h"
 #include "rtc_runtime/rtc_session.h"
+#include <cstdio>
 
 namespace rtc_edge {
 
@@ -93,7 +94,8 @@ bool DualCameraStreamingModule::Start(std::string* error_message) {
     if (direct_left) {
       direct_source_ = std::make_unique<DirectImageSource>(
           std::vector<std::string>{options_.left_device, options_.right_device},
-          std::vector<std::string>{"front_left", "front_right"});
+          std::vector<std::string>{"front_left", "front_right"},
+          options_.output_width, options_.output_height);
     } else {
       ros_source_ = std::make_unique<RosImageSource>(std::vector<std::string>{
           options_.left_device, options_.right_device});
@@ -127,6 +129,12 @@ bool DualCameraStreamingModule::Tick(rtc_runtime::RtcSession* session,
     if (!(direct_source_ ? direct_source_->TakeI420(&i420, timeout) :
                 ros_source_->TakeI420(&i420, timeout))) { return true; }
     session->NoteCapturedFrame();
+    if (!first_frame_logged_) {
+      first_frame_logged_ = true;
+      std::fprintf(stderr,
+                   "[dual_camera] first stereo frame %dx%d (column-interleaved)\n",
+                   i420.cols, i420.rows * 2 / 3);
+    }
     if (!session->IsReadyToSend()) { return true; }
     if (session->SendI420Frame(kStereoCameraVideoSourceId, i420.data,
         i420.total(), i420.cols, i420.rows * 2 / 3,

@@ -13,11 +13,17 @@
 namespace rtc_edge {
 
 cv::Mat StitchI420(const cv::Mat& left, const cv::Mat& right);
+// 列像素交错采样：左右眼各隔列取一半，合成同一幅同尺寸画面
+// （偶数列取左眼、奇数列取右眼）。供「列交错」裸眼 3D 屏使用。
+cv::Mat InterleaveI420(const cv::Mat& left, const cv::Mat& right);
 
 class DirectImageSource {
  public:
+  // output_width/output_height 是每路输出 I420 的尺寸（也是共享内存快照尺寸）。
+  // 单路环视用 640×360；双目用 1280×720（再经 InterleaveI420 列交错）。
   DirectImageSource(const std::vector<std::string>& devices,
-                    const std::vector<std::string>& camera_names);
+                    const std::vector<std::string>& camera_names,
+                    int output_width = 640, int output_height = 360);
   ~DirectImageSource();
   void RequestStop();
   bool TakeI420(cv::Mat* output, std::chrono::milliseconds timeout);
@@ -33,6 +39,8 @@ class DirectImageSource {
   std::atomic<bool> stopped_{false};
   std::atomic<uint64_t> received_{0};
   std::string error_;
+  int output_width_ = 640;
+  int output_height_ = 360;
 };
 
 }
