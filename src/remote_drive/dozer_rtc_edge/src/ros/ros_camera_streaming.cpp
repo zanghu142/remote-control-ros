@@ -132,7 +132,7 @@ bool DualCameraStreamingModule::Tick(rtc_runtime::RtcSession* session,
     if (!first_frame_logged_) {
       first_frame_logged_ = true;
       std::fprintf(stderr,
-                   "[dual_camera] first stereo frame %dx%d (column-interleaved)\n",
+                   "[dual_camera] first stereo frame %dx%d (side-by-side, not interleaved)\n",
                    i420.cols, i420.rows * 2 / 3);
     }
     if (!session->IsReadyToSend()) { return true; }

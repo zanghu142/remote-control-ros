@@ -41,46 +41,6 @@ cv::Mat StitchI420(const cv::Mat& left, const cv::Mat& right) {
   return output;
 }
 
-namespace {
-// 一行内做列交错：偶数列取左眼、奇数列取右眼（按 16 位读写，结果同逐字节赋值）。
-void InterleaveRows(const uint8_t* left, const uint8_t* right, uint8_t* out,
-                    int rows, int cols) {
-  for (int y = 0; y < rows; ++y) {
-    const auto* l = reinterpret_cast<const uint16_t*>(
-        left + static_cast<size_t>(y) * cols);
-    const auto* r = reinterpret_cast<const uint16_t*>(
-        right + static_cast<size_t>(y) * cols);
-    auto* o = reinterpret_cast<uint16_t*>(out + static_cast<size_t>(y) * cols);
-    for (int k = 0; k < cols / 2; ++k) {
-      // 小端：低字节是偶数列（取左眼），高字节是奇数列（取右眼）。
-      o[k] = static_cast<uint16_t>((l[k] & 0x00FFu) | (r[k] & 0xFF00u));
-    }
-  }
-}
-}  // namespace
-
-cv::Mat InterleaveI420(const cv::Mat& left, const cv::Mat& right) {
-  if (left.empty() || left.type() != CV_8UC1 || right.type() != CV_8UC1 ||
-      left.size() != right.size() || left.rows % 3 || left.cols % 2 ||
-      !left.isContinuous() || !right.isContinuous()) {
-    throw std::invalid_argument("Invalid stereo I420 planes");
-  }
-  const int height = left.rows * 2 / 3;
-  const int width = left.cols;
-  cv::Mat output(left.rows, left.cols, CV_8UC1);
-  const size_t y_size = static_cast<size_t>(width) * height;
-  const int chroma_width = width / 2;
-  const int chroma_height = height / 2;
-
-  InterleaveRows(left.data, right.data, output.data, height, width);
-  InterleaveRows(left.data + y_size, right.data + y_size, output.data + y_size,
-                 chroma_height, chroma_width);
-  InterleaveRows(left.data + y_size + y_size / 4,
-                 right.data + y_size + y_size / 4,
-                 output.data + y_size + y_size / 4, chroma_height, chroma_width);
-  return output;
-}
-
 struct DirectImageSource::Input {
   std::unique_ptr<rtc_camera::single::AsyncCameraImageSource> capture;
   std::shared_ptr<rtc_camera::single::CameraFrameSubscription> subscription;
@@ -247,7 +207,7 @@ bool DirectImageSource::TakeI420(cv::Mat* output, std::chrono::milliseconds time
       inputs_[delta < 0 ? 0 : 1]->latest.release();
       return false;
     }
-    *output = InterleaveI420(inputs_[0]->latest, inputs_[1]->latest);
+    *output = StitchI420(inputs_[0]->latest, inputs_[1]->latest);
     for (auto& input : inputs_) input->latest.release();
   } else {
     *output = std::move(inputs_[0]->latest);

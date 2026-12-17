@@ -66,30 +66,6 @@ int main(int argc, char** argv) {
       output_offset += width * 2;
     }
   }
-  {
-    const cv::Mat mixed = rtc_edge::InterleaveI420(left, right);
-    if (mixed.size() != left.size()) throw std::runtime_error("Interleave size mismatch");
-    for (int y = 0; y < 4; ++y) {
-      for (int x = 0; x < 4; ++x) {
-        const uint8_t* expected_src = (x % 2 == 0) ? left.data : right.data;
-        if (mixed.data[y * 4 + x] != expected_src[y * 4 + x]) {
-          throw std::runtime_error("Interleave Y mismatch");
-        }
-      }
-    }
-    for (int plane = 1; plane < 3; ++plane) {
-      const size_t off = plane == 1 ? 16 : 20;
-      for (int y = 0; y < 2; ++y) {
-        for (int x = 0; x < 2; ++x) {
-          const uint8_t* expected_src = (x % 2 == 0) ? left.data : right.data;
-          if (mixed.data[off + y * 2 + x] != expected_src[off + y * 2 + x]) {
-            throw std::runtime_error("Interleave chroma mismatch");
-          }
-        }
-      }
-    }
-    std::cout << "Direct camera I420 interleave tests passed\n";
-  }
   bool rejected = false;
   try { rtc_edge::StitchI420(left, cv::Mat(6, 6, CV_8UC1)); }
   catch (const std::invalid_argument&) { rejected = true; }
