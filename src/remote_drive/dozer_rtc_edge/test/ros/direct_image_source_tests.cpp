@@ -66,6 +66,29 @@ int main(int argc, char** argv) {
       output_offset += width * 2;
     }
   }
+  {
+    const cv::Mat sampled = rtc_edge::SampleStitchI420(left, right);
+    if (sampled.size() != left.size()) throw std::runtime_error("Sample stitch size mismatch");
+    for (int y = 0; y < 4; ++y) {
+      for (int x = 0; x < 4; ++x) {
+        const uint8_t* expected_src = (x < 2) ? left.data : right.data;
+        const size_t src_x = static_cast<size_t>((x % 2) * 2);
+        if (sampled.data[y * 4 + x] != expected_src[y * 4 + src_x]) {
+          throw std::runtime_error("Sample stitch Y mismatch");
+        }
+      }
+    }
+    for (int plane = 1; plane < 3; ++plane) {
+      const size_t off = plane == 1 ? 16 : 20;
+      for (int y = 0; y < 2; ++y) {
+        if (sampled.data[off + y * 2] != left.data[off + y * 2] ||
+            sampled.data[off + y * 2 + 1] != right.data[off + y * 2]) {
+          throw std::runtime_error("Sample stitch chroma mismatch");
+        }
+      }
+    }
+    std::cout << "Direct camera I420 sample-stitch tests passed\n";
+  }
   bool rejected = false;
   try { rtc_edge::StitchI420(left, cv::Mat(6, 6, CV_8UC1)); }
   catch (const std::invalid_argument&) { rejected = true; }

@@ -41,6 +41,46 @@ cv::Mat StitchI420(const cv::Mat& left, const cv::Mat& right) {
   return output;
 }
 
+cv::Mat SampleStitchI420(const cv::Mat& left, const cv::Mat& right) {
+  if (left.empty() || left.type() != CV_8UC1 || right.type() != CV_8UC1 ||
+      left.size() != right.size() || left.rows % 3 || left.cols % 2 ||
+      !left.isContinuous() || !right.isContinuous()) {
+    throw std::invalid_argument("Invalid stereo I420 planes");
+  }
+  // 每眼隔列取样：只取偶数列 → 640×720；再左右并排 → 1280×720。
+  const int height = left.rows * 2 / 3;
+  const int width = left.cols;
+  const int half = width / 2;
+  cv::Mat output(left.rows, width, CV_8UC1);
+
+  for (int y = 0; y < height; ++y) {
+    const uint8_t* l = left.data + static_cast<size_t>(y) * width;
+    const uint8_t* r = right.data + static_cast<size_t>(y) * width;
+    uint8_t* o = output.data + static_cast<size_t>(y) * width;
+    for (int j = 0; j < half; ++j) {
+      o[j] = l[2 * j];
+      o[half + j] = r[2 * j];
+    }
+  }
+  const size_t y_size = static_cast<size_t>(width) * height;
+  const int chroma_width = width / 2;
+  const int chroma_half = chroma_width / 2;
+  const int chroma_height = height / 2;
+  for (int plane = 1; plane < 3; ++plane) {
+    const size_t off = y_size + (plane == 1 ? 0 : y_size / 4);
+    for (int y = 0; y < chroma_height; ++y) {
+      const uint8_t* l = left.data + off + static_cast<size_t>(y) * chroma_width;
+      const uint8_t* r = right.data + off + static_cast<size_t>(y) * chroma_width;
+      uint8_t* o = output.data + off + static_cast<size_t>(y) * chroma_width;
+      for (int j = 0; j < chroma_half; ++j) {
+        o[j] = l[2 * j];
+        o[chroma_half + j] = r[2 * j];
+      }
+    }
+  }
+  return output;
+}
+
 struct DirectImageSource::Input {
   std::unique_ptr<rtc_camera::single::AsyncCameraImageSource> capture;
   std::shared_ptr<rtc_camera::single::CameraFrameSubscription> subscription;
@@ -207,7 +247,7 @@ bool DirectImageSource::TakeI420(cv::Mat* output, std::chrono::milliseconds time
       inputs_[delta < 0 ? 0 : 1]->latest.release();
       return false;
     }
-    *output = StitchI420(inputs_[0]->latest, inputs_[1]->latest);
+    *output = SampleStitchI420(inputs_[0]->latest, inputs_[1]->latest);
     for (auto& input : inputs_) input->latest.release();
   } else {
     *output = std::move(inputs_[0]->latest);
