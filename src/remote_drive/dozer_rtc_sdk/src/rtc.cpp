@@ -19,6 +19,130 @@ bool IsRaspEncoder(const std::string& value) {
 	return normalized == "rasp";
 }
 
+bool ParseAudioProcessingConfig(const json& audio,
+		vts_rtc::RtcConfig* rtc_config) {
+	if (!audio.is_object() || rtc_config == nullptr) {
+		return false;
+	}
+	if (audio.contains("aec")) {
+		const auto& aec = audio["aec"];
+		if (!aec.is_object() || (aec.contains("enabled") && !aec["enabled"].is_boolean())) {
+			LOG_ERROR("Create rtc agent failed: audio.aec.enabled must be a boolean");
+			return false;
+		}
+		if (aec.contains("enabled")) {
+			rtc_config->audio_processing.aec_enabled = aec["enabled"].get<bool>();
+		}
+	}
+	if (!audio.contains("processing")) {
+		return true;
+	}
+	const auto& processing = audio["processing"];
+	if (!processing.is_object()) {
+		LOG_ERROR("Create rtc agent failed: audio.processing must be an object");
+		return false;
+	}
+	auto read_bool = [&processing](const char* section_name,
+			const char* key, bool* value) {
+		if (!processing.contains(section_name)) return true;
+		const auto& section = processing[section_name];
+		if (!section.is_object() || (section.contains(key) && !section[key].is_boolean())) {
+			LOG_ERROR("Invalid audio processing boolean: audio.processing.%s.%s", section_name, key);
+			return false;
+		}
+		if (section.contains(key)) *value = section[key].get<bool>();
+		return true;
+	};
+	auto read_int = [&processing](const char* section_name,
+			const char* key, int* value, int minimum, int maximum) {
+		if (!processing.contains(section_name)) return true;
+		const auto& section = processing[section_name];
+		if (!section.is_object() || (section.contains(key) && !section[key].is_number_integer())) {
+			LOG_ERROR("Invalid audio processing integer: audio.processing.%s.%s", section_name, key);
+			return false;
+		}
+		if (section.contains(key)) *value = section[key].get<int>();
+		if (*value < minimum || *value > maximum) {
+			LOG_ERROR("Audio processing value out of range: audio.processing.%s.%s", section_name, key);
+			return false;
+		}
+		return true;
+	};
+	auto& config = rtc_config->audio_processing;
+	if (!read_bool("aec", "enabled", &config.aec_enabled) ||
+		!read_bool("noise_suppression", "enabled", &config.noise_suppression_enabled) ||
+		!read_bool("high_pass_filter", "enabled", &config.high_pass_filter_enabled) ||
+		!read_bool("transient_suppression", "enabled", &config.transient_suppression_enabled) ||
+		!read_bool("voice_detection", "enabled", &config.voice_detection_enabled) ||
+		!read_bool("agc", "enabled", &config.agc1_enabled) ||
+		!read_bool("agc", "limiter_enabled", &config.agc1_limiter_enabled) ||
+		!read_bool("agc2", "enabled", &config.agc2_enabled) ||
+		!read_bool("agc2", "adaptive_digital_enabled", &config.agc2_adaptive_digital_enabled) ||
+		!read_bool("residual_echo_detector", "enabled", &config.residual_echo_detector_enabled) ||
+		!read_bool("level_estimation", "enabled", &config.level_estimation_enabled) ||
+		!read_int("agc", "target_level_dbfs", &config.agc1_target_level_dbfs, 0, 31) ||
+		!read_int("agc", "compression_gain_db", &config.agc1_compression_gain_db, 0, 90)) {
+		return false;
+	}
+	if (processing.contains("aec")) {
+		const auto& aec = processing["aec"];
+		if (!aec.is_object() || (aec.contains("mobile_mode") && !aec["mobile_mode"].is_boolean())) {
+			LOG_ERROR("audio.processing.aec.mobile_mode must be a boolean");
+			return false;
+		}
+		if (aec.contains("mobile_mode")) config.aec_mobile_mode = aec["mobile_mode"].get<bool>();
+	}
+	if (processing.contains("noise_suppression") &&
+		processing["noise_suppression"].contains("level")) {
+		const auto& level = processing["noise_suppression"]["level"];
+		if (!level.is_string()) {
+			LOG_ERROR("audio.processing.noise_suppression.level must be low, moderate, high, or very_high");
+			return false;
+		}
+		const auto name = level.get<std::string>();
+		if (name == "low") config.noise_suppression_level = 0;
+		else if (name == "moderate") config.noise_suppression_level = 1;
+		else if (name == "high") config.noise_suppression_level = 2;
+		else if (name == "very_high") config.noise_suppression_level = 3;
+		else {
+			LOG_ERROR("Invalid audio.processing.noise_suppression.level: %s", name.c_str());
+			return false;
+		}
+	}
+	if (processing.contains("agc") && processing["agc"].contains("mode")) {
+		const auto& mode = processing["agc"]["mode"];
+		if (!mode.is_string()) {
+			LOG_ERROR("audio.processing.agc.mode must be adaptive_digital or fixed_digital");
+			return false;
+		}
+		const auto name = mode.get<std::string>();
+		if (name == "adaptive_digital") config.agc1_mode = 1;
+		else if (name == "fixed_digital") config.agc1_mode = 2;
+		else {
+			LOG_ERROR("Invalid audio.processing.agc.mode: %s", name.c_str());
+			return false;
+		}
+	}
+	if (processing.contains("agc2")) {
+		const auto& agc2 = processing["agc2"];
+		if (agc2.contains("fixed_gain_db")) {
+			if (!agc2["fixed_gain_db"].is_number()) return false;
+			config.agc2_fixed_gain_db = agc2["fixed_gain_db"].get<float>();
+			if (config.agc2_fixed_gain_db < 0.0f || config.agc2_fixed_gain_db > 90.0f) return false;
+		}
+		if (agc2.contains("extra_saturation_margin_db")) {
+			if (!agc2["extra_saturation_margin_db"].is_number()) return false;
+			config.agc2_extra_saturation_margin_db = agc2["extra_saturation_margin_db"].get<float>();
+			if (config.agc2_extra_saturation_margin_db < 0.0f || config.agc2_extra_saturation_margin_db > 20.0f) return false;
+		}
+	}
+	if (config.agc1_enabled && config.agc2_enabled) {
+		LOG_ERROR("Enable either audio.processing.agc or audio.processing.agc2, not both");
+		return false;
+	}
+	return true;
+}
+
 void NormalizeHardwareEncoderSelection(vts_rtc::RtcConfig& rtc_config,
 	bool warn_when_fallback) {
 	if (!rtc_config.use_NVENC || !IsRaspEncoder(rtc_config.jetson_h264_encoder)) {
@@ -81,25 +205,8 @@ std::shared_ptr<RtcAgent> RtcAgent::Create(
 	// convert json object to RtcConfig variable
 	RtcConfig rtc_config;
 	if (rtc_cfg_obj.contains("audio")) {
-		if (!rtc_cfg_obj["audio"].is_object()) {
-			LOG_ERROR("Create rtc agent failed: audio must be an object");
+		if (!ParseAudioProcessingConfig(rtc_cfg_obj["audio"], &rtc_config)) {
 			return nullptr;
-		}
-		const auto& audio = rtc_cfg_obj["audio"];
-		if (audio.contains("aec")) {
-			if (!audio["aec"].is_object()) {
-				LOG_ERROR("Create rtc agent failed: audio.aec must be an object");
-				return nullptr;
-			}
-			const auto& aec = audio["aec"];
-			if (aec.contains("enabled")) {
-				if (!aec["enabled"].is_boolean()) {
-					LOG_ERROR("Create rtc agent failed: audio.aec.enabled must be a boolean");
-					return nullptr;
-				}
-				rtc_config.audio_echo_cancellation_enabled =
-					aec["enabled"].get<bool>();
-			}
 		}
 	}
 	if (!rtc_cfg_obj.contains("api_server")) {

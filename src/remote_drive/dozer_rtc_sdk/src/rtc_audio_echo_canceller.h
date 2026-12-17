@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
+#include "rtc_types.h"
 
 class RtcAudioEchoCanceller {
  public:
-  RtcAudioEchoCanceller();
+  explicit RtcAudioEchoCanceller(
+      const vts_rtc::AudioProcessingConfig& config = {});
   ~RtcAudioEchoCanceller();
 
   RtcAudioEchoCanceller(const RtcAudioEchoCanceller&) = delete;
@@ -16,6 +18,7 @@ class RtcAudioEchoCanceller {
   bool initialized() const;
   bool SetEnabled(bool enabled);
   bool enabled() const;
+  bool echo_cancellation_enabled() const;
 
   bool ProcessRenderFrame(const void* pcm,
                           size_t sample_rate,

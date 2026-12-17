@@ -151,6 +151,27 @@ struct EncodeParamsConfig {
 	int playout_delay_max_ms = -1;
 };
 
+struct AudioProcessingConfig {
+	bool aec_enabled = false;
+	bool aec_mobile_mode = false;
+	bool noise_suppression_enabled = false;
+	int noise_suppression_level = 1;  // low, moderate, high, very_high
+	bool high_pass_filter_enabled = false;
+	bool transient_suppression_enabled = false;
+	bool voice_detection_enabled = false;
+	bool agc1_enabled = false;
+	int agc1_mode = 1;  // adaptive_digital, fixed_digital
+	int agc1_target_level_dbfs = 3;
+	int agc1_compression_gain_db = 9;
+	bool agc1_limiter_enabled = true;
+	bool agc2_enabled = false;
+	float agc2_fixed_gain_db = 0.0f;
+	bool agc2_adaptive_digital_enabled = false;
+	float agc2_extra_saturation_margin_db = 2.0f;
+	bool residual_echo_detector_enabled = false;
+	bool level_estimation_enabled = false;
+};
+
 struct RtcConfig {
 	struct IceServer {
 		std::vector<std::string> urls;
@@ -169,7 +190,7 @@ struct RtcConfig {
 	bool netstats_report = false;
 	bool use_codec_pool = false;
 	std::vector<unsigned int> codecs;
-	bool audio_echo_cancellation_enabled = true;
+	AudioProcessingConfig audio_processing;
 
 	bool use_NVENC = false;
 #ifdef _WIN32

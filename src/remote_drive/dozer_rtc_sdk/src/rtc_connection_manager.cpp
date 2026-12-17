@@ -171,14 +171,22 @@ bool RtcConnectionManager::InitPeerConnectionFactory() {
       worker_thread_->Invoke<rtc::scoped_refptr<webrtc::AudioDeviceModule>>(
           RTC_FROM_HERE, [this]() {
             external_audio_device_module_ =
-                new rtc::RefCountedObject<RtcExternalAudioDeviceModule>();
-            if (!external_audio_device_module_->SetEchoCancellationEnabled(
-                    rtc_config_.audio_echo_cancellation_enabled)) {
-              LOG_ERROR("[AEC3] Initialization failed; passing audio through");
-            } else if (rtc_config_.audio_echo_cancellation_enabled) {
-              LOG_INFO("[AEC3] Echo cancellation enabled");
+                new rtc::RefCountedObject<RtcExternalAudioDeviceModule>(
+                    rtc_config_.audio_processing);
+            if (!rtc_config_.audio_processing.aec_enabled &&
+                !rtc_config_.audio_processing.noise_suppression_enabled &&
+                !rtc_config_.audio_processing.high_pass_filter_enabled &&
+                !rtc_config_.audio_processing.transient_suppression_enabled &&
+                !rtc_config_.audio_processing.voice_detection_enabled &&
+                !rtc_config_.audio_processing.agc1_enabled &&
+                !rtc_config_.audio_processing.agc2_enabled &&
+                !rtc_config_.audio_processing.residual_echo_detector_enabled &&
+                !rtc_config_.audio_processing.level_estimation_enabled) {
+              LOG_INFO("Audio processing disabled; passing PCM through");
+            } else if (!external_audio_device_module_->AudioProcessingEnabled()) {
+              LOG_ERROR("Audio processing initialization failed; passing PCM through");
             } else {
-              LOG_INFO("[AEC3] Echo cancellation disabled by configuration");
+              LOG_INFO("Configured WebRTC audio processing initialized");
             }
             return external_audio_device_module_;
           });

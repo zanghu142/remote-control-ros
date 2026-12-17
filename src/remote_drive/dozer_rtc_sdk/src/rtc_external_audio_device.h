@@ -15,6 +15,10 @@ class RtcExternalAudioDeviceModule
     : public webrtc::webrtc_impl::AudioDeviceModuleDefault<
           webrtc::AudioDeviceModule> {
  public:
+  explicit RtcExternalAudioDeviceModule(
+      const vts_rtc::AudioProcessingConfig& audio_processing = {})
+      : echo_canceller_(audio_processing) {}
+
   ~RtcExternalAudioDeviceModule() override {
     StopPlayout();
   }
@@ -208,8 +212,10 @@ class RtcExternalAudioDeviceModule
   }
 
   bool EchoCancellationEnabled() const {
-    return echo_canceller_.enabled();
+    return echo_canceller_.echo_cancellation_enabled();
   }
+
+  bool AudioProcessingEnabled() const { return echo_canceller_.enabled(); }
 
  private:
   void PlayoutLoop() {
