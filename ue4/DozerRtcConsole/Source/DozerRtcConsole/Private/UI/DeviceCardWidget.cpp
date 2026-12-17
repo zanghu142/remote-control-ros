@@ -324,12 +324,8 @@ void UDeviceCardWidget::LayoutVideo(const FVector2D& CanvasSize, int32 SessionId
 	if (PlaceholderText) { PlaceholderText->SetVisibility(ESlateVisibility::Collapsed); }
 
 	const FVideoRect Area{0.0f, 0.0f, static_cast<float>(CanvasSize.X), static_cast<float>(CanvasSize.Y)};
-	// 像素交错时整张纹理是“单眼画面”，宽高比按半宽算，否则画面会被横向压扁。
-	float SourceAspect = static_cast<float>(MainStream->Width) / static_cast<float>(MainStream->Height);
-	if (MainStream->bInterleaved)
-	{
-		SourceAspect *= 0.5f;
-	}
+	// 像素交错后整幅仍是 1280×720（16:9），直接按源宽高比显示，不要再按半宽算。
+	const float SourceAspect = static_cast<float>(MainStream->Width) / static_cast<float>(MainStream->Height);
 	const FVideoRect Fit = dozer::console::FitAspectInRect(Area, SourceAspect);
 	CachedMainSize = FVector2D(Fit.Width, Fit.Height);
 

@@ -2972,9 +2972,9 @@ class RtcConsoleApp {
     float draw_width = box_size.x;
     float draw_height = image_area_height;
     if (frame.width > 0 && frame.height > 0) {
+      // 像素交错后整幅仍是 1280×720（16:9），按源宽高比即可。
       const float src_aspect =
-          static_cast<float>(frame.width) *
-          (render_lr_pixel_interleave ? 0.5f : 1.0f) * (uv_max.x - uv_min.x) /
+          static_cast<float>(frame.width) * (uv_max.x - uv_min.x) /
           (static_cast<float>(frame.height) * (uv_max.y - uv_min.y));
       const float box_aspect = box_size.x / image_area_height;
       if (src_aspect > box_aspect) {
@@ -2986,18 +2986,10 @@ class RtcConsoleApp {
 
     int render_width_pixels = 0;
     int render_height_pixels = 0;
-    if (render_lr_pixel_interleave) {
-      const ImGuiIO& io = ImGui::GetIO();
-      const float fb_scale_x =
-          io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f;
-      const float fb_scale_y =
-          io.DisplayFramebufferScale.y > 0.0f ? io.DisplayFramebufferScale.y : 1.0f;
-      render_width_pixels =
-          std::max(1, static_cast<int>(std::lround(draw_width * fb_scale_x)));
-      render_height_pixels =
-          std::max(1, static_cast<int>(std::lround(draw_height * fb_scale_y)));
-      draw_width = static_cast<float>(render_width_pixels) / fb_scale_x;
-      draw_height = static_cast<float>(render_height_pixels) / fb_scale_y;
+    if (render_lr_pixel_interleave && frame.width > 0 && frame.height > 0) {
+      // 交错合成图固定按源帧尺寸（1280×720）生成：源已隔列抽样，逐列 1:1 左右交替即可。
+      render_width_pixels = frame.width;
+      render_height_pixels = frame.height;
     }
 
     UpdateTextureFromFrame(frame, render_lr_pixel_interleave,
