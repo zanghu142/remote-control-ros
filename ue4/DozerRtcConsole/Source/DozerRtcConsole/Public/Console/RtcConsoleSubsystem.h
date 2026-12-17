@@ -142,6 +142,8 @@ public:
 	TArray<FConsoleSlotView> BuildSlotViews() const;
 	UFUNCTION(BlueprintCallable, Category = "Console|Device")
 	void SelectSlot(int32 SlotIndex);
+	// 点击某一路“全屏”时把选择切到该路：若已经是该路则不动（避免 SelectSlot 的再次点击取消选择）。
+	void SelectSlotForFullscreen(int32 SlotIndex);
 	UFUNCTION(BlueprintCallable, Category = "Console|Device")
 	void ToggleViewMode();
 	void RequestViewMode(uint32 SessionId, EViewMode Mode);
