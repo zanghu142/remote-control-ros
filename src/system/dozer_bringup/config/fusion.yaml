@@ -1,6 +1,7 @@
 # 三台雷达与六路相机的预期匹配关系；物理映射和标定尚未核对。
-# 以下内参仅为 640x360 联调占位值，未经标定，不可用于实车定位。
-# 实车使用前必须替换为对应 image_small 分辨率的标定值，并完成图像去畸变。
+# front_left/front_right 分辨率已改 1280x720（双目眼部快照），对应内参同比×2；
+# 其余仍 640x360。以下内参仅为联调占位值，未经标定，不可用于实车定位。
+# 实车使用前必须替换为对应分辨率的标定值，并完成图像去畸变。
 fusion_node:
   ros__parameters:
     radar_topics: [/radar/front_left/objects, /radar/front_right/objects, /radar/rear/objects]
@@ -14,20 +15,20 @@ fusion_node:
     publish_hz: 15.0
     front_left.frame: camera_front_left_optical
     front_left.detections_topic: /perception/front_left/detections
-    front_left.width: 640
-    front_left.height: 360
-    front_left.fx: 500.0
-    front_left.fy: 500.0
-    front_left.cx: 320.0
-    front_left.cy: 180.0
+    front_left.width: 1280
+    front_left.height: 720
+    front_left.fx: 1000.0
+    front_left.fy: 1000.0
+    front_left.cx: 640.0
+    front_left.cy: 360.0
     front_right.frame: camera_front_right_optical
     front_right.detections_topic: /perception/front_right/detections
-    front_right.width: 640
-    front_right.height: 360
-    front_right.fx: 500.0
-    front_right.fy: 500.0
-    front_right.cx: 320.0
-    front_right.cy: 180.0
+    front_right.width: 1280
+    front_right.height: 720
+    front_right.fx: 1000.0
+    front_right.fy: 1000.0
+    front_right.cx: 640.0
+    front_right.cy: 360.0
     front.frame: camera_front_optical
     front.detections_topic: /perception/front/detections
     front.width: 640
