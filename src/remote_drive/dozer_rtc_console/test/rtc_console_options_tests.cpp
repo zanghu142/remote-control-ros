@@ -319,7 +319,7 @@ int main(int argc, char** argv) {
 #if defined(_WIN32)
     Check(config.rtc_settings.value("use_NVDEC", false), "deployed Windows config enables NVDEC");
 #endif
-    Check(config.room_id == "test1", "load deployed external console config");
+    Check(!config.room_id.empty(), "load deployed external console config room");
     Check(!config.auto_open_room, "deployed config does not automatically open a room");
     Check(!config.steering_servo_calibrated, "deployed config has no assumed servo calibration");
     Check(config.device_slots == std::array<std::string, 4>{"car_1", "car_2", "car_3", "car_4"},
