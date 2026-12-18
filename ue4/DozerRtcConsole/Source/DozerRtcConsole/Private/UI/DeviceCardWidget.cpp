@@ -435,7 +435,7 @@ void UDeviceCardWidget::RefreshDetections(int32 SessionId, const FVector2D& Canv
 	const bool bBinocular = Console->GetViewMode(SessionId) == dozer::console::EViewMode::Binocular;
 	const FNormalizedRect Full{0.0f, 0.0f, 1.0f, 1.0f};
 
-	auto AddCamera = [&](const FString& Camera, const FNormalizedRect& Crop)
+	auto AddCamera = [&](const FString& Camera, const FNormalizedRect& Crop, const FVideoRect& Area)
 	{
 		TArray<FConsoleDetectionBox> Boxes;
 		Console->CollectDetectionBoxes(SessionId, Camera, Boxes);
@@ -443,7 +443,7 @@ void UDeviceCardWidget::RefreshDetections(int32 SessionId, const FVector2D& Canv
 		{
 			const FNormalizedRect Source{Box.X, Box.Y, Box.X + Box.Width, Box.Y + Box.Height};
 			FVideoRect Mapped;
-			if (!dozer::console::MapDetectionRectToImage(Source, Crop, ImageRect, Mapped))
+			if (!dozer::console::MapDetectionRectToImage(Source, Crop, Area, Mapped))
 			{
 				continue;
 			}
@@ -471,24 +471,28 @@ void UDeviceCardWidget::RefreshDetections(int32 SessionId, const FVector2D& Canv
 
 	if (bBinocular)
 	{
-		// 双目帧是左右拼接的：左右眼各自的检测框按半边裁剪后再映射。
+		// 双目帧 = 左半幅(640×720, 左眼整幅) + 右半幅(640×720, 右眼整幅)；
+		// 检测坐标是每眼 0..1 归一化 → 分别映射到各自的半幅区域。
 		// 若开启了像素交错，纹理已重排成“单眼满幅、左右列交替”，两眼检测框都按整幅映射（重叠显示）。
 		const FConsoleStreamView* Stereo = Console->FindStream(SessionId, TEXT("stereo"));
 		const bool bInterleaved = Stereo != nullptr && Stereo->bInterleaved;
 		if (bInterleaved)
 		{
-			AddCamera(TEXT("front_left"), Full);
-			AddCamera(TEXT("front_right"), Full);
+			AddCamera(TEXT("front_left"), Full, ImageRect);
+			AddCamera(TEXT("front_right"), Full, ImageRect);
 		}
 		else
 		{
-			AddCamera(TEXT("front_left"), FNormalizedRect{0.0f, 0.0f, 0.5f, 1.0f});
-			AddCamera(TEXT("front_right"), FNormalizedRect{0.5f, 0.0f, 1.0f, 1.0f});
+			const FVideoRect LeftHalf{ImageRect.X, ImageRect.Y, ImageRect.Width * 0.5f, ImageRect.Height};
+			const FVideoRect RightHalf{ImageRect.X + ImageRect.Width * 0.5f, ImageRect.Y,
+				ImageRect.Width * 0.5f, ImageRect.Height};
+			AddCamera(TEXT("front_left"), Full, LeftHalf);
+			AddCamera(TEXT("front_right"), Full, RightHalf);
 		}
 	}
 	else
 	{
-		AddCamera(TEXT("front"), Full);
+		AddCamera(TEXT("front"), Full, ImageRect);
 	}
 
 	for (int32 Index = UsedBoxes; Index < BoxPool.Num(); ++Index)
