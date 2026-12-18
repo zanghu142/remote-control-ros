@@ -350,6 +350,36 @@ void RaspH264EncoderImpl::SetRates(
     if (g_object_class_find_property(encoder_class, "bitrate") != nullptr) {
       g_object_set(G_OBJECT(encoder_element_), "bitrate",
                    runtime_bitrate, nullptr);
+    } else if (g_object_class_find_property(encoder_class, "bps") != nullptr) {
+      // Rockchip MPP（mpph264enc）用 bps/bps-max 控制码率，单位 bit/s。
+      // 这里必须与初始化时的设置保持一致，否则码率会永远锁在首帧协商值，
+      // 带宽上来后画质也不会改善（表现为大块状效应）。
+      const guint runtime_peak_bitrate = static_cast<guint>(
+          std::min<uint64_t>(
+              bitrate_cap_bps_,
+              std::max<uint64_t>(bitrate_bps_,
+                                 static_cast<uint64_t>(bitrate_bps_) * 3 / 2)));
+      g_object_set(G_OBJECT(encoder_element_), "bps",
+                   static_cast<gint>(bitrate_bps_), nullptr);
+      if (g_object_class_find_property(encoder_class, "bps-max") != nullptr) {
+        g_object_set(G_OBJECT(encoder_element_), "bps-max",
+                     static_cast<gint>(runtime_peak_bitrate), nullptr);
+      }
+      if (g_object_class_find_property(encoder_class, "bps-min") != nullptr) {
+        g_object_set(G_OBJECT(encoder_element_), "bps-min",
+                     static_cast<gint>(bitrate_floor_bps_ > 0u
+                                           ? bitrate_floor_bps_
+                                           : bitrate_bps_ / 2u),
+                     nullptr);
+      }
+      // 变化超过 25% 才打印，避免 BWE 小幅抖动刷屏。
+      if (previous_bitrate_bps == 0 ||
+          bitrate_bps_ > previous_bitrate_bps * 5 / 4 ||
+          bitrate_bps_ * 5 / 4 < previous_bitrate_bps) {
+        LOG_INFO(
+            "[WEBRTC] rasp-gstreamer runtime bps update: %u -> %u bps-max=%u",
+            previous_bitrate_bps, bitrate_bps_, runtime_peak_bitrate);
+      }
     } else if (g_object_class_find_property(encoder_class, "extra-controls") !=
                nullptr) {
       GstStructure* controls = gst_structure_new(
@@ -1170,6 +1200,25 @@ bool RaspH264EncoderImpl::LaunchPipelineLocked(unsigned int width,
                  nullptr);
     LOG_INFO("[WEBRTC] rasp-gstreamer apply qp-range=%s",
              qp_range_text.c_str());
+  }
+  if (qp_range_.first > 0 && qp_range_.second >= qp_range_.first &&
+      g_object_class_find_property(encoder_class, "qp-range") == nullptr &&
+      g_object_class_find_property(encoder_class, "qp-max") != nullptr) {
+    // Rockchip mpph264enc 没有 qp-range，用 qp-min/qp-max（I 帧还有 -i 变体）。
+    g_object_set(G_OBJECT(encoder_element_), "qp-min",
+                 static_cast<gint>(qp_range_.first), nullptr);
+    g_object_set(G_OBJECT(encoder_element_), "qp-max",
+                 static_cast<gint>(qp_range_.second), nullptr);
+    if (g_object_class_find_property(encoder_class, "qp-min-i") != nullptr) {
+      g_object_set(G_OBJECT(encoder_element_), "qp-min-i",
+                   static_cast<gint>(qp_range_.first), nullptr);
+    }
+    if (g_object_class_find_property(encoder_class, "qp-max-i") != nullptr) {
+      g_object_set(G_OBJECT(encoder_element_), "qp-max-i",
+                   static_cast<gint>(qp_range_.second), nullptr);
+    }
+    LOG_INFO("[WEBRTC] rasp-gstreamer apply qp-min=%u qp-max=%u",
+             qp_range_.first, qp_range_.second);
   }
   if (g_object_class_find_property(encoder_class, "keyframe-period") !=
       nullptr) {
