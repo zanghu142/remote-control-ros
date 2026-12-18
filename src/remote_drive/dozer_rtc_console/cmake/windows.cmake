@@ -96,6 +96,21 @@ if(BUILD_TESTING)
   set_target_properties(rtc_console_nvdec_tests PROPERTIES CXX_STANDARD 14 MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
   add_test(NAME rtc_console_nvdec_tests COMMAND rtc_console_nvdec_tests)
   set_tests_properties(rtc_console_nvdec_tests PROPERTIES TIMEOUT 20 LABELS hardware)
+  add_executable(rtc_external_audio_device_tests
+    "${sdk_root}/test/rtc_external_audio_device_tests.cpp" "${sdk}/rtc_audio_echo_canceller.cpp"
+    "${sdk}/statistics/rtc_statistics.cpp" "${sdk}/log/log_manager.cpp")
+  target_include_directories(rtc_external_audio_device_tests PRIVATE "${sdk}" "${audio}/include")
+  target_link_libraries(rtc_external_audio_device_tests PRIVATE console_webrtc
+    spdlog::spdlog_header_only nlohmann_json::nlohmann_json)
+  set_target_properties(rtc_external_audio_device_tests PROPERTIES CXX_STANDARD 14
+    MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+  add_test(NAME rtc_external_audio_device_tests COMMAND rtc_external_audio_device_tests)
+  set_tests_properties(rtc_external_audio_device_tests PROPERTIES TIMEOUT 30)
+  add_executable(rtc_audio_lifecycle_tests "${sdk_root}/test/rtc_audio_lifecycle_tests.cpp")
+  target_link_libraries(rtc_audio_lifecycle_tests PRIVATE vtsrtc)
+  set_target_properties(rtc_audio_lifecycle_tests PROPERTIES CXX_STANDARD 14)
+  add_test(NAME rtc_audio_lifecycle_tests COMMAND rtc_audio_lifecycle_tests)
+  set_tests_properties(rtc_audio_lifecycle_tests PROPERTIES TIMEOUT 30)
   add_executable(rtc_console_audio_device_tests "${audio}/test/audio_device_tests.cpp")
   target_link_libraries(rtc_console_audio_device_tests PRIVATE dozer_audio)
   add_test(NAME rtc_console_audio_device_tests COMMAND rtc_console_audio_device_tests)

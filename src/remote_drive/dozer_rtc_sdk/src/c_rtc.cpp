@@ -3,10 +3,13 @@
 #include <iostream>
 #include <limits>
 #include <atomic>
+#include <mutex>
 
 #define CHECK_RTCAGENT_INITED if (!rtc_agent) { return RtcErrorCode::AgentNotInited; }
 
 std::shared_ptr<vts_rtc::RtcAgent> rtc_agent = nullptr;
+// 防止接收线程成为最后一个 Agent 持有者，在音频回调内触发自身 join。
+static std::mutex audio_render_mutex;
 static RtcInitParams gst_params;
 static std::atomic<VideoDelayStatsHandlerV1> video_delay_handler{nullptr};
 
@@ -343,7 +346,11 @@ void RtcDestoryAgent() {
 	video_delay_handler.store(nullptr);
 	if (rtc_agent) {
 		RtcLeaveRoom();
-		rtc_agent = nullptr;
+		std::shared_ptr<vts_rtc::RtcAgent> retiring;
+		{
+			std::lock_guard<std::mutex> lock(audio_render_mutex);
+			retiring.swap(rtc_agent);
+		}
 	}
 }
 
@@ -631,6 +638,7 @@ RtcErrorCode RtcSendAudioFrame(RtcAudioSourceId audio_sourceid,
 
 RtcErrorCode RtcProcessAudioRenderFrame(const RtcPCMData* in_pcmdata,
 		size_t queued_playback_ms) {
+	std::lock_guard<std::mutex> lock(audio_render_mutex);
 	CHECK_RTCAGENT_INITED
 	if (!in_pcmdata || in_pcmdata->bits_per_sample != 16 ||
 		!in_pcmdata->buffer || in_pcmdata->sample_rate == 0 ||
@@ -656,6 +664,7 @@ RtcErrorCode RtcProcessAudioRenderFrame(const RtcPCMData* in_pcmdata,
 }
 
 bool RtcAudioEchoCancellationEnabled() {
+	std::lock_guard<std::mutex> lock(audio_render_mutex);
 	return rtc_agent && rtc_agent->AudioEchoCancellationEnabled();
 }
 

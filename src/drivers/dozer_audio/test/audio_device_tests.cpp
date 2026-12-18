@@ -60,8 +60,12 @@ void TestRejectFractionalCaptureFrame() {
   rtc_audio::AudioCapture capture;
   rtc_audio::AudioCaptureOptions options;
   options.sample_rate = 44100;
-  options.frame_duration_ms = 7;
   std::string error;
+  Check(!capture.Start(options, [](const rtc_audio::AudioFrameView&) {}, &error) &&
+            error.find("48000") != std::string::npos,
+        "reject 44100 Hz with supported rates");
+  options.sample_rate = 48000;
+  options.frame_duration_ms = 7;
   Check(!capture.Start(options, [](const rtc_audio::AudioFrameView&) {},
                        &error),
         "reject fractional capture frame");
@@ -127,6 +131,29 @@ void TestDummyPlayback() {
   for (int i = 0; i < 100; ++i) {
     Check(playback.PushFrame(frame), "queue dummy playback frame");
   }
+  const auto stats = playback.stats();
+  Check(stats.pushed_frames == 100, "count successfully queued frames");
+  Check(stats.dropped_old_frames > 0, "drop complete old playback frames");
+  Check(stats.hard_clears == 0, "avoid clearing a normal playback queue");
+  Check(playback.queued_duration_ms() <= 100,
+        "keep estimated playback delay bounded");
+  frame.data_size--;
+  Check(!playback.PushFrame(frame), "reject malformed playback frame");
+  Check(playback.stats().failed_pushes == 1, "count failed playback frame");
+  playback.Stop();
+  Check(playback.Start(options, &error), "restart dummy playback");
+  frame.sample_rate = 16000;
+  frame.number_of_channels = 2;
+  frame.number_of_frames = 160;
+  frame.data_size = 320 * sizeof(int16_t);
+  for (int i = 0; i < 100; ++i) {
+    Check(playback.PushFrame(frame), "queue stereo playback frame");
+  }
+  const auto stereo = playback.stats();
+  Check(stereo.pushed_frames == 200 && stereo.failed_pushes == 1 &&
+        stereo.dropped_old_frames > stats.dropped_old_frames &&
+        stereo.hard_clears == 0 && playback.queued_duration_ms() <= 100,
+        "preserve counters and bound stereo queue across restart");
   playback.Stop();
 }
 

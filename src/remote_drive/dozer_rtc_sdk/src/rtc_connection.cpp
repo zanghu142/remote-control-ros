@@ -8,8 +8,19 @@ RtcConnectionBase::RtcConnectionBase() :
 	logic_thread_(rtc::Thread::Current()) {
 }
 
-RtcConnectionBase::~RtcConnectionBase() {
+void RtcConnectionBase::DetachMediaSinks() {
 	RTC_DCHECK_RUN_ON(logic_thread_);
+
+	// 先断开轨道回调，再释放连接和 sink。
+	for (auto& sink : rtc_pc_audiosinks_) sink->track_->RemoveSink(sink.get());
+	for (auto& sink : rtc_pc_videosinks_) sink->track_->RemoveSink(sink.get());
+	attached_media_track_ids_.clear();
+	rtc_pc_videosinks_.clear();
+	rtc_pc_audiosinks_.clear();
+}
+
+RtcConnectionBase::~RtcConnectionBase() {
+	DetachMediaSinks();
 
 	if (peer_conn_) {
 		LOG_WARN("Close peer connection");
@@ -27,8 +38,6 @@ RtcConnectionBase::~RtcConnectionBase() {
 
 	if (bPacked_) PackDestory();
 
-	rtc_pc_videosinks_.clear();
-	rtc_pc_audiosinks_.clear();
 	datachannel_observers_.clear();
 	label_datachannel_map_.clear();
 	
@@ -316,6 +325,7 @@ void RtcConnectionBase::InitObserverCallbacks() {
 						HandleAudioFrameReceived(sourceid, bits_per_sample,
 							sample_rate, number_of_channels, number_of_frames, audio_data);
 					};
+					rtc_audiosink->track_ = audio_track;
 					audio_track->AddSink(rtc_audiosink.get());
 					rtc_pc_audiosinks_.emplace_back(std::move(rtc_audiosink));
 				}
@@ -339,15 +349,34 @@ void RtcConnectionBase::InitObserverCallbacks() {
 
 						HandleFrameReceived(sourceid, width, height, dimension, buffer);
 					};
+					rtc_videosink->track_ = video_track;
 					video_track->AddOrUpdateSink(rtc_videosink.get(), rtc::VideoSinkWants());
 					rtc_pc_videosinks_.emplace_back(std::move(rtc_videosink));
 				}
 			});
 	};
 
-	peer_conn_observer_.on_removetrack_ = [](
+	peer_conn_observer_.on_removetrack_ = [this, weak_self](
 		rtc::scoped_refptr<webrtc::RtpReceiverInterface> receiver) {
-		// TO DO
+		auto self = weak_self.lock();
+		if (!self || !receiver) return;
+		auto track = receiver->track();
+		if (!track) return;
+		logic_thread_->PostTask(RTC_FROM_HERE, [this, weak_self, track]() {
+			auto self = weak_self.lock();
+			if (!self) return;
+			const auto detach = [&track](auto& sinks) {
+				for (auto it = sinks.begin(); it != sinks.end(); ++it) {
+					if ((*it)->track_.get() != track.get()) continue;
+					(*it)->track_->RemoveSink(it->get());
+					sinks.erase(it);
+					break;
+				}
+			};
+			detach(rtc_pc_audiosinks_);
+			detach(rtc_pc_videosinks_);
+			attached_media_track_ids_.erase(track->id());
+		});
 	};
 
 	peer_conn_observer_.on_datachannel_ =

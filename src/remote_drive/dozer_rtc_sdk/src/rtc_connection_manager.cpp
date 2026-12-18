@@ -13,6 +13,15 @@
 #include <limits>
 #include <system_wrappers/include/clock.h>
 
+static void ConfigureAudioJitterBuffer(
+    const vts_rtc::AudioNetworkConfig& audio,
+    webrtc::PeerConnectionInterface::RTCConfiguration* config) {
+  if (audio.min_delay_ms >= 0)
+    config->audio_jitter_buffer_min_delay_ms = audio.min_delay_ms;
+  if (audio.max_packets >= 0)
+    config->audio_jitter_buffer_max_packets = audio.max_packets;
+}
+
 vts_rtc::ErrorCode ConvertHttpCode(HttpStatus::Code http_code) {
   switch (http_code) {
     case HttpStatus::OK:
@@ -76,7 +85,27 @@ RtcConnectionManager::RtcConnectionManager(
 }
 
 RtcConnectionManager::~RtcConnectionManager() {
+  Shutdown();
+}
+
+void RtcConnectionManager::Shutdown() {
   RTC_DCHECK_RUN_ON(logic_thread_);
+  if (shutting_down_) return;
+  shutting_down_ = true;
+
+  // 停止定时拉取，等待正在访问连接的统计回调释放强引用。
+  stats_report_io_context_->stop();
+  if (stats_report_thread_) stats_report_thread_->Stop();
+
+  // run() 阻塞在 WebSocket 线程上，先从逻辑线程唤醒，再等待回调退出。
+  ws_io_context_->stop();
+  if (ws_client_thread_) {
+    ws_client_thread_->Invoke<void>(RTC_FROM_HERE, [this]() {
+      ping_timer_ = nullptr;
+      pong_timer_ = nullptr;
+      ws_client_ = nullptr;
+    });
+  }
 
   // reset callbacks
   room_handler_ = nullptr;
@@ -84,30 +113,24 @@ RtcConnectionManager::~RtcConnectionManager() {
   serverconnection_state_handler_ = nullptr;
 
   this->LeaveRoom();
+  // 即使离房请求失败也必须先断开本地回调。
+  DestroyAllPeerConnection();
+  for (auto& connection : SRS_play_conns_) {
+    if (connection) connection->DetachMediaSinks();
+  }
+  for (auto& connection : SRS_publish_conns_) {
+    if (connection) connection->DetachMediaSinks();
+  }
+  SRS_play_conns_.clear();
+  SRS_publish_conns_.clear();
 
   if (worker_thread_) {
     worker_thread_->Invoke<void>(RTC_FROM_HERE, [this]() {
+      auto device = AudioDevice();
+      if (device) device->Terminate();
+      std::lock_guard<std::mutex> lock(adm_mutex_);
       external_audio_device_module_ = nullptr;
       audio_device_moudle_ = nullptr;
-    });
-  }
-
-  // @attention: io_context stop method is thread-safe
-  // @attention: io_context must be destoryed in other thread
-  // 不能在ws_client_thread_线程中停止，因为ws_io_context_->run()已经阻塞住ws_client_thread_线程
-  if (ws_io_context_) {
-    ws_io_context_->stop();
-  }
-
-  if (stats_report_io_context_) {
-    stats_report_io_context_->stop();
-  }
-
-  if (ws_client_thread_) {
-    ws_client_thread_->Invoke<void>(RTC_FROM_HERE, [this]() {
-      ping_timer_ = nullptr;
-      pong_timer_ = nullptr;
-      ws_client_ = nullptr;
     });
   }
 
@@ -170,24 +193,30 @@ bool RtcConnectionManager::InitPeerConnectionFactory() {
   audio_device_moudle_ =
       worker_thread_->Invoke<rtc::scoped_refptr<webrtc::AudioDeviceModule>>(
           RTC_FROM_HERE, [this]() {
+            std::lock_guard<std::mutex> lock(adm_mutex_);
             external_audio_device_module_ =
                 new rtc::RefCountedObject<RtcExternalAudioDeviceModule>(
                     rtc_config_.audio_processing);
-            if (!rtc_config_.audio_processing.aec_enabled &&
-                !rtc_config_.audio_processing.noise_suppression_enabled &&
-                !rtc_config_.audio_processing.high_pass_filter_enabled &&
-                !rtc_config_.audio_processing.transient_suppression_enabled &&
-                !rtc_config_.audio_processing.voice_detection_enabled &&
-                !rtc_config_.audio_processing.agc1_enabled &&
-                !rtc_config_.audio_processing.agc2_enabled &&
-                !rtc_config_.audio_processing.residual_echo_detector_enabled &&
-                !rtc_config_.audio_processing.level_estimation_enabled) {
+            if (!RtcAudioEchoCanceller::HasAnyProcessing(rtc_config_.audio_processing)) {
               LOG_INFO("Audio processing disabled; passing PCM through");
-            } else if (!external_audio_device_module_->AudioProcessingEnabled()) {
+            } else if (!external_audio_device_module_->AudioProcessingReady()) {
               LOG_ERROR("Audio processing initialization failed; passing PCM through");
             } else {
               LOG_INFO("Configured WebRTC audio processing initialized");
             }
+            const auto& processing = rtc_config_.audio_processing;
+            LOG_INFO("External APM ready=%d aec=%d mobile=%d ns=%d level=%d "
+                     "hpf=%d transient=%d vad=%d agc1=%d limiter=%d agc2=%d "
+                     "adaptive=%d residual=%d levels=%d base_ms=%d PCM=%s",
+                     external_audio_device_module_->AudioProcessingReady(),
+                     processing.aec_enabled, processing.aec_mobile_mode,
+                     processing.noise_suppression_enabled, processing.noise_suppression_level,
+                     processing.high_pass_filter_enabled, processing.transient_suppression_enabled,
+                     processing.voice_detection_enabled, processing.agc1_enabled,
+                     processing.agc1_limiter_enabled, processing.agc2_enabled,
+                     processing.agc2_adaptive_digital_enabled, processing.residual_echo_detector_enabled,
+                     processing.level_estimation_enabled, processing.stream_delay_base_ms,
+                     rtc_audio::kPcmFormatDescription);
             return external_audio_device_module_;
           });
 
@@ -263,8 +292,11 @@ void RtcConnectionManager::DestroyPeerConnection(
     delete webrtc_log_hook_;
     webrtc_log_hook_ = nullptr;
   }
-  connection->peer_conn_->Close();
-  connection->peer_conn_ = nullptr;
+  connection->DetachMediaSinks();
+  if (connection->peer_conn_) {
+    connection->peer_conn_->Close();
+    connection->peer_conn_ = nullptr;
+  }
 
   // Close queues WebRTC observer events. Report the retirement now, before
   // another connection can reuse this session id.
@@ -285,7 +317,8 @@ void RtcConnectionManager::InitWebsocket() {
   ws_client_ = std::make_shared<WsClient>(rtc_config_.signaling_server_url);
   ws_client_->io_service = ws_io_context_;
 
-  ws_client_->on_open = [this](WsConnection conn) {
+  std::weak_ptr<RtcConnectionManager> weak_self = shared_from_this();
+  ws_client_->on_open = [this, weak_self](WsConnection conn) {
     // websocket-client线程（对应ws_client_thread_实例）
     LOG_INFO("Websocket onopen, remote peer: %s:%u",
              conn->remote_endpoint().address().to_string().c_str(),
@@ -314,14 +347,14 @@ void RtcConnectionManager::InitWebsocket() {
 
     // notify connected to signaling server
     if (serverconnection_state_handler_) {
-      logic_thread_->PostTask(RTC_FROM_HERE, [this]() {
-        serverconnection_state_handler_(
-            vts_rtc::ServerConnectionState::Connected);
+      logic_thread_->PostTask(RTC_FROM_HERE, [weak_self]() {
+        auto self = weak_self.lock();
+        if (self && self->serverconnection_state_handler_)
+          self->serverconnection_state_handler_(vts_rtc::ServerConnectionState::Connected);
       });
     }
   };
 
-  std::weak_ptr<RtcConnectionManager> weak_self = shared_from_this();
   ws_client_
       ->on_message = [this, weak_self](WsConnection conn,
                             std::shared_ptr<WsClient::InMessage> in_message) {
@@ -368,9 +401,10 @@ void RtcConnectionManager::InitWebsocket() {
 
             // notify connected to signaling server
             if (serverconnection_state_handler_) {
-              logic_thread_->PostTask(RTC_FROM_HERE, [this]() {
-                serverconnection_state_handler_(
-                    vts_rtc::ServerConnectionState::Logined);
+              logic_thread_->PostTask(RTC_FROM_HERE, [weak_self]() {
+                auto self = weak_self.lock();
+                if (self && self->serverconnection_state_handler_)
+                  self->serverconnection_state_handler_(vts_rtc::ServerConnectionState::Logined);
               });
             }
           }
@@ -412,16 +446,18 @@ void RtcConnectionManager::InitWebsocket() {
 
       auto roomid = msg_json["roomid"].get<vts_rtc::RoomId>();
       if (type == "forward_offer") {
-        logic_thread_->PostTask(RTC_FROM_HERE, [this, from_sessionid, sdp]() {
-          this->InteractRemotePeer(from_sessionid, false, sdp);
+        logic_thread_->PostTask(RTC_FROM_HERE, [weak_self, from_sessionid, sdp]() {
+          if (auto self = weak_self.lock()) self->InteractRemotePeer(from_sessionid, false, sdp);
         });
       } else if (type == "forward_answer") {
-        logic_thread_->PostTask(RTC_FROM_HERE, [this, from_sessionid, sdp]() {
-          this->AckRemotePeerSdp(from_sessionid, sdp);
+        logic_thread_->PostTask(RTC_FROM_HERE, [weak_self, from_sessionid, sdp]() {
+          if (auto self = weak_self.lock()) self->AckRemotePeerSdp(from_sessionid, sdp);
         });
       }
     } else if (command == "take_candidate") {
-      logic_thread_->PostTask(RTC_FROM_HERE, [this, msg_json]() {
+      logic_thread_->PostTask(RTC_FROM_HERE, [this, weak_self, msg_json]() {
+        auto self = weak_self.lock();
+        if (!self) return;
         auto from_sessionid = msg_json["from"].get<vts_rtc::SessionId>();
         auto to_sessionid = msg_json["to"].get<vts_rtc::SessionId>();
 
@@ -530,7 +566,10 @@ void RtcConnectionManager::ReconnectWebsocket() {
       ws_conn_ = nullptr;
     }
 
-    logic_thread_->PostTask(RTC_FROM_HERE, [this]() {
+    std::weak_ptr<RtcConnectionManager> weak_self = shared_from_this();
+    logic_thread_->PostTask(RTC_FROM_HERE, [this, weak_self]() {
+      auto self = weak_self.lock();
+      if (!self) return;
       // remove p2p connections when WebSocket disconnected
       active_room_.reset();
       DestroyAllPeerConnection();
@@ -619,8 +658,26 @@ bool RtcConnectionManager::AddAudioSource(
     return false;
   }
 
+  // 音频处理统一由 RtcAudioEchoCanceller 完成，禁止 WebRTC 内部再次处理。
+  cricket::AudioOptions options;
+  options.echo_cancellation = false;
+  options.auto_gain_control = false;
+  options.noise_suppression = false;
+  options.highpass_filter = false;
+  options.typing_detection = false;
+  options.experimental_agc = false;
+  options.experimental_ns = false;
+  options.residual_echo_detector = false;
+  options.stereo_swapping = false;
+  const auto& network = rtc_config_.audio_network;
+  if (network.network_adaptor >= 0)
+    options.audio_network_adaptor = network.network_adaptor != 0;
+  if (network.min_delay_ms >= 0)
+    options.audio_jitter_buffer_min_delay_ms = network.min_delay_ms;
+  if (network.max_packets >= 0)
+    options.audio_jitter_buffer_max_packets = network.max_packets;
   rtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
-      peer_conn_factory_->CreateAudioSource(cricket::AudioOptions());
+      peer_conn_factory_->CreateAudioSource(options);
   if (!audio_source) {
     return false;
   }
@@ -938,6 +995,7 @@ vts_rtc::ErrorCode RtcConnectionManager::PublishToSRS(
   SRS_conn->InitObserverCallbacks();
 
   webrtc::PeerConnectionInterface::RTCConfiguration peer_conn_config;
+  ConfigureAudioJitterBuffer(rtc_config_.audio_network, &peer_conn_config);
   peer_conn_config.disable_link_local_networks = true;
   peer_conn_config.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
   // peer_conn_config.enable_dtls_srtp = true;
@@ -1142,6 +1200,7 @@ vts_rtc::ErrorCode RtcConnectionManager::PlayFromSRS(
   SRS_conn->InitObserverCallbacks();
 
   webrtc::PeerConnectionInterface::RTCConfiguration peer_conn_config;
+  ConfigureAudioJitterBuffer(rtc_config_.audio_network, &peer_conn_config);
   peer_conn_config.disable_link_local_networks = true;
   peer_conn_config.sdp_semantics = webrtc::SdpSemantics::kUnifiedPlan;
   // peer_conn_config.enable_dtls_srtp = true;
@@ -1218,7 +1277,7 @@ vts_rtc::ErrorCode RtcConnectionManager::PlayFromSRS(
                   return conn->SRS_streamurl_ == SRS_streamurl;
                 });
             if (iter != SRS_play_conns_.end()) {
-              *iter = nullptr;
+              (*iter)->DetachMediaSinks();
               SRS_play_conns_.erase(iter);
             }
           });
@@ -1243,7 +1302,7 @@ vts_rtc::ErrorCode RtcConnectionManager::PlayFromSRS(
               return conn.get() == raw_SRS_conn;
             });
         if (iter != SRS_play_conns_.end()) {
-          *iter = nullptr;
+          (*iter)->DetachMediaSinks();
           SRS_play_conns_.erase(iter);
         }
       };
@@ -1338,34 +1397,41 @@ bool RtcConnectionManager::BroadcastData(const std::string& channel_label,
   return succeed;
 }
 
+rtc::scoped_refptr<RtcExternalAudioDeviceModule>
+RtcConnectionManager::AudioDevice() const {
+  std::lock_guard<std::mutex> lock(adm_mutex_);
+  return external_audio_device_module_;
+}
+
 bool RtcConnectionManager::SendAudioFrame(
     const vts_rtc::AudioSourceId& audio_sourceid,
     const vts_rtc::PCMData& pcmdata) {
   RTC_DCHECK_RUN_ON(logic_thread_);
 
   if (external_audiosources_.find(audio_sourceid) ==
-          external_audiosources_.cend() ||
-      !external_audio_device_module_) {
+          external_audiosources_.cend()) {
     return false;
   }
-  return external_audio_device_module_->PushRecordedData(pcmdata);
+  auto device = AudioDevice();
+  return device && device->PushRecordedData(pcmdata);
 }
 
 bool RtcConnectionManager::ProcessAudioRenderFrame(
     const vts_rtc::PCMData& pcmdata, size_t queued_playback_ms) {
-  if (!external_audio_device_module_ || pcmdata.bits_per_sample != 16 ||
+  auto device = AudioDevice();
+  if (!device || pcmdata.bits_per_sample != 16 ||
       pcmdata.buffer == nullptr || pcmdata.sample_rate == 0 ||
       pcmdata.number_of_channels == 0 || pcmdata.number_of_frames == 0) {
     return false;
   }
-  return external_audio_device_module_->ProcessRenderFrame(
+  return device->ProcessRenderFrame(
       pcmdata.buffer, pcmdata.sample_rate, pcmdata.number_of_channels,
       pcmdata.number_of_frames, queued_playback_ms);
 }
 
 bool RtcConnectionManager::AudioEchoCancellationEnabled() const {
-  return external_audio_device_module_ &&
-         external_audio_device_module_->EchoCancellationEnabled();
+  auto device = AudioDevice();
+  return device && device->EchoCancellationEnabled();
 }
 
 void RtcConnectionManager::SendFrame(
@@ -1530,7 +1596,15 @@ void RtcConnectionManager::AddAudioTrack2PeerConnection(
     auto rtpsender_error = peer_conn->AddTrack(audio_track, {audio_sourceid});
     if (rtpsender_error.ok()) {
       auto rtpsender = rtpsender_error.value();
-      if (rtpsender) {
+      if (rtpsender && rtc_config_.audio_network.max_bitrate_bps > 0) {
+        auto params = rtpsender->GetParameters();
+        if (params.encodings.empty()) {
+          LOG_WARN("Audio max bitrate unavailable: no encoding");
+        } else {
+          params.encodings[0].max_bitrate_bps = rtc_config_.audio_network.max_bitrate_bps;
+          auto result = rtpsender->SetParameters(params);
+          if (!result.ok()) LOG_WARN("Audio max bitrate rejected: %s", result.message());
+        }
       }
       LOG_INFO("[WEBRTC] Add audio track (%s) success",
                audio_sourceid.c_str());
@@ -1863,6 +1937,7 @@ void RtcConnectionManager::InteractRemotePeer(
   }
 
   webrtc::PeerConnectionInterface::RTCConfiguration peer_conn_config;
+  ConfigureAudioJitterBuffer(rtc_config_.audio_network, &peer_conn_config);
   for (const auto& ice_server : rtc_config_.ice_servers) {
     webrtc::PeerConnectionInterface::IceServer webrtc_ice_server;
     webrtc_ice_server.urls = ice_server.urls;

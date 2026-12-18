@@ -1,4 +1,5 @@
 #include "rtc_external_audio_device.h"
+#include "rtc_audio_config.h"
 
 #include <api/scoped_refptr.h>
 #include <rtc_base/ref_counted_object.h>
@@ -8,6 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <future>
+#include <random>
+#include "statistics/rtc_statistics.h"
+#include <api/stats/rtcstats_objects.h>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -56,6 +61,7 @@ class FakeAudioTransport : public webrtc::AudioTransport {
                            size_t& samples_out,
                            int64_t* elapsed_time_ms,
                            int64_t* ntp_time_ms) override {
+    if (on_playout) on_playout();
     if (audio_samples != nullptr) {
       std::memset(audio_samples, 0, sample_count * bytes_per_sample);
     }
@@ -89,6 +95,8 @@ class FakeAudioTransport : public webrtc::AudioTransport {
                   frame_count * channel_count * bits_per_sample / 8);
     }
   }
+
+  std::function<void()> on_playout;
 
   bool WaitForPlayoutCalls(size_t expected_calls) {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -155,6 +163,112 @@ vts_rtc::PCMData MakePcmData(std::vector<int16_t>* samples,
   return pcm_data;
 }
 
+void TestAudioStats() {
+  RtcStatistics stats;
+  stats.AddSessionReceiversMediaSsrcVsId(1, "mic", 42);
+  vts_rtc::AudioNetStats received, sent;
+  stats.SetStatisticsReportCallback([&](vts_rtc::SessionId, const vts_rtc::NetStats& report) {
+    (report.input ? received : sent) = report.audio_stats;
+  });
+  for (int i = 1; i <= 2; ++i) {
+    auto report = webrtc::RTCStatsReport::Create(i * 500000);
+    auto inbound = std::make_unique<webrtc::RTCInboundRTPStreamStats>("in", i * 500000);
+    inbound->kind = std::string("audio");
+    inbound->ssrc = 42u;
+    inbound->bytes_received = uint64_t(1000 * i);
+    inbound->jitter = 0.012;
+    inbound->packets_lost = 3;
+    inbound->track_id = std::string("track");
+    auto track = std::make_unique<webrtc::RTCMediaStreamTrackStats>("track", i * 500000, "audio");
+    track->jitter_buffer_delay = 5.0;
+    track->jitter_buffer_emitted_count = uint64_t(100);
+    track->concealed_samples = uint64_t(4);
+    track->total_samples_received = uint64_t(200);
+    auto outbound = std::make_unique<webrtc::RTCOutboundRTPStreamStats>("out", i * 500000);
+    outbound->kind = std::string("audio");
+    outbound->ssrc = 42u;
+    outbound->bytes_sent = uint64_t(2000 * i);
+    report->AddStats(std::move(inbound));
+    report->AddStats(std::move(track));
+    report->AddStats(std::move(outbound));
+    stats.OnStatisticsReport(1, report);
+  }
+  Check(received.sourceid == "mic" && received.bitrate_bps == 16000 &&
+        sent.bitrate_bps == 32000, "independent half-second RTP rates");
+  Check(received.jitter_ms == 12 && received.packets_lost == 3 &&
+        received.jitter_buffer_delay_ms == 50 && received.concealed_samples == 4 &&
+        received.concealed_sample_ratio == 0.02, "RTP and track metrics");
+}
+
+void TestProcessing() {
+  using Status = RtcAudioEchoCanceller::Status;
+  std::vector<int16_t> samples(480, 1234), output;
+  const auto original = samples;
+  RtcAudioEchoCanceller disabled;
+  Check(disabled.status() == Status::Disabled &&
+        !disabled.ProcessCaptureFrame(samples.data(), 48000, 1, 480, &output) &&
+        samples == original, "disabled processing preserves input");
+  vts_rtc::AudioProcessingConfig config;
+  config.aec_enabled = true;
+  RtcAudioEchoCanceller apm(config);
+  Check(apm.status() == Status::Waiting && !apm.echo_cancellation_enabled(),
+        "AEC waits for both streams");
+  Check(apm.ProcessCaptureFrame(samples.data(), 48000, 1, 480, &output) &&
+        apm.status() == Status::Waiting && !apm.echo_cancellation_enabled(),
+        "capture alone does not activate AEC");
+  for (size_t rate : {44100, 48000}) {
+    const size_t frames = rate == 44100 ? 441 : 479;
+    Check(!apm.ProcessRenderFrame(samples.data(), rate, 1, frames, 0) &&
+          !apm.ProcessCaptureFrame(samples.data(), rate, 1, frames, &output) &&
+          samples == original && apm.status() == Status::UnsupportedFormat,
+          "unsupported PCM bypass preserves input");
+  }
+
+  // 固定种子的宽带噪声，模拟衰减一半、延迟 60 ms 的单路径回声。
+  std::mt19937 rng(42);
+  std::vector<std::vector<int16_t>> delay(6, std::vector<int16_t>(480));
+  double before = 0, after = 0;
+  for (size_t i = 0; i < 800; ++i) {
+    auto& echo = delay[i % delay.size()];
+    for (auto& sample : samples) sample = static_cast<int>(rng() % 16001) - 8000;
+    Check(apm.ProcessRenderFrame(samples.data(), 48000, 1, 480, 0), "render reference");
+    Check(apm.ProcessCaptureFrame(echo.data(), 48000, 1, 480, &output) &&
+          output.size() == echo.size(), "capture processing");
+    for (size_t j = 0; j < samples.size(); ++j) {
+      if (i >= 600) {
+        before += static_cast<double>(echo[j]) * echo[j];
+        after += static_cast<double>(output[j]) * output[j];
+      }
+      echo[j] = samples[j] / 2;
+    }
+  }
+  Check(apm.status() == Status::Active && apm.echo_cancellation_enabled(),
+        "AEC recovers after valid frames");
+  std::cout << "Synthetic echo energy ratio: " << after / before << std::endl;
+  Check(before > 0 && after < before * 0.5, "synthetic echo suppression");
+}
+
+void TestAudioNetworkConfig() {
+  using nlohmann::json;
+  vts_rtc::AudioNetworkConfig config;
+  Check(ParseAudioNetworkConfig(json::object(), &config) &&
+        config.network_adaptor < 0 && config.min_delay_ms < 0 &&
+        config.max_packets < 0 && config.max_bitrate_bps < 0, "legacy defaults");
+  json audio = {{"codec", {{"audio_network_adaptor", true}, {"max_bitrate_bps", 32000}}},
+                {"jitter_buffer", {{"audio_jitter_buffer_min_delay_ms", 20},
+                                   {"audio_jitter_buffer_max_packets", 100}}}};
+  Check(ParseAudioNetworkConfig(audio, &config) && config.network_adaptor == 1 &&
+        config.min_delay_ms == 20 && config.max_packets == 100 &&
+        config.max_bitrate_bps == 32000, "network settings");
+  audio["codec"]["max_bitrate_bps"] = 5999;
+  Check(!ParseAudioNetworkConfig(audio, &config), "bitrate below range");
+  audio["codec"] = {{"audio_network_adaptor", 1}};
+  Check(!ParseAudioNetworkConfig(audio, &config), "boolean required");
+  audio.erase("codec");
+  audio["jitter_buffer"]["audio_jitter_buffer_min_delay_ms"] = -1;
+  Check(!ParseAudioNetworkConfig(audio, &config), "negative jitter delay");
+}
+
 void TestRecordingAndPlayout() {
   rtc::scoped_refptr<RtcExternalAudioDeviceModule> module =
       new rtc::RefCountedObject<RtcExternalAudioDeviceModule>();
@@ -199,6 +313,40 @@ void TestRecordingAndPlayout() {
   Check(module->Terminate() == 0, "terminate audio device");
 }
 
+void TestConcurrentCallbacks() {
+  FakeAudioTransport transport;
+  rtc::scoped_refptr<RtcExternalAudioDeviceModule> module =
+      new rtc::RefCountedObject<RtcExternalAudioDeviceModule>();
+  std::promise<void> entered, release;
+  auto resume = release.get_future().share();
+  bool first = true;
+  transport.on_playout = [&] {
+    if (!first) return;
+    first = false;
+    entered.set_value();
+    resume.wait();
+  };
+  module->RegisterAudioCallback(&transport);
+  module->Init();
+  module->InitRecording();
+  module->StartRecording();
+  module->InitPlayout();
+  Check(module->StartPlayout() == 0, "start blocked playout");
+  Check(entered.get_future().wait_for(std::chrono::seconds(2)) ==
+            std::future_status::ready, "playout entered callback");
+  auto capture = std::async(std::launch::async, [&] {
+    std::vector<int16_t> samples(480, 1234);
+    return module->PushRecordedData(MakePcmData(&samples));
+  });
+  Check(capture.wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
+            capture.get(), "blocked playout does not stall capture");
+  auto stop = std::async(std::launch::async, [&] { return module->Terminate(); });
+  Check(stop.wait_for(std::chrono::milliseconds(20)) == std::future_status::timeout,
+        "terminate waits for outstanding callback");
+  release.set_value();
+  Check(stop.get() == 0 && !module->Playing(), "terminate drains callbacks");
+}
+
 void TestRejectInvalidPcm() {
   rtc::scoped_refptr<RtcExternalAudioDeviceModule> module =
       new rtc::RefCountedObject<RtcExternalAudioDeviceModule>();
@@ -230,7 +378,11 @@ void TestRejectInvalidPcm() {
 }  // 匿名命名空间
 
 int main() {
+  TestAudioStats();
+  TestProcessing();
+  TestAudioNetworkConfig();
   TestRecordingAndPlayout();
+  TestConcurrentCallbacks();
   TestRejectInvalidPcm();
   std::cout << "rtc_external_audio_device_tests passed" << std::endl;
   return 0;

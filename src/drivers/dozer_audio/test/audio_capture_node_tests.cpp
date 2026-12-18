@@ -51,13 +51,18 @@ void CheckCapture(int sample_rate, int channels) {
 int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
   try {
-    bool rejected = false;
-    try {
-      auto options = rclcpp::NodeOptions().parameter_overrides({
-          rclcpp::Parameter("sample_rate", 0)});
-      dozer_audio::AudioCaptureNode invalid(options);
-    } catch (const std::invalid_argument&) { rejected = true; }
-    Require(rejected, "Invalid capture sample rate accepted");
+    for (int rate : {0, 44100}) {
+      bool rejected = false;
+      try {
+        auto options = rclcpp::NodeOptions().parameter_overrides({
+            rclcpp::Parameter("sample_rate", rate)});
+        dozer_audio::AudioCaptureNode invalid(options);
+      } catch (const std::invalid_argument& error) {
+        rejected = std::string(error.what()).find("8000/16000/32000/48000") !=
+                   std::string::npos;
+      }
+      Require(rejected, "Invalid capture sample rate must report supported rates");
+    }
     CheckCapture(48000, 1);
     CheckCapture(16000, 2);
     rclcpp::shutdown();

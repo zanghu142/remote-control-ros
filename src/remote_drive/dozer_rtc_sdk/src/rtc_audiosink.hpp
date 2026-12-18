@@ -34,6 +34,8 @@ public:
 	}
 
 private:
+	// trackid_ 是对外的 stream ID，解绑必须使用原始 track。
+	rtc::scoped_refptr<webrtc::AudioTrackInterface> track_;
 	std::string trackid_;
 	std::function<void(const vts_rtc::AudioSourceId&,
 		size_t, size_t, size_t, size_t, const void*)> on_audioframe_ = nullptr;

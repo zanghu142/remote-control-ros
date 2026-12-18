@@ -7,8 +7,18 @@
 #include <algorithm>
 #include <chrono>
 #include <mutex>
+#include <sstream>
 
 #include "log/log_manager.h"
+#include "rtc_audio/audio_device.h"
+
+bool RtcAudioEchoCanceller::HasAnyProcessing(const vts_rtc::AudioProcessingConfig& options) {
+  return options.aec_enabled || options.noise_suppression_enabled ||
+         options.high_pass_filter_enabled || options.transient_suppression_enabled ||
+         options.voice_detection_enabled || options.agc1_enabled ||
+         options.agc2_enabled || options.residual_echo_detector_enabled ||
+         options.level_estimation_enabled;
+}
 
 class RtcAudioEchoCanceller::Impl {
  public:
@@ -54,27 +64,30 @@ class RtcAudioEchoCanceller::Impl {
       apm_->ApplyConfig(config);
       initialized_ = apm_->Initialize() == 0;
       enabled_ = initialized_ && HasAnyProcessing(options_);
-      diagnostics_enabled_ = options_.voice_detection_enabled ||
+      diagnostics_enabled_ = options_.aec_enabled || options_.voice_detection_enabled ||
                              options_.residual_echo_detector_enabled ||
                              options_.level_estimation_enabled;
     }
   }
 
-  static bool HasAnyProcessing(const vts_rtc::AudioProcessingConfig& options) {
-    return options.aec_enabled || options.noise_suppression_enabled ||
-           options.high_pass_filter_enabled || options.transient_suppression_enabled ||
-           options.voice_detection_enabled || options.agc1_enabled ||
-           options.agc2_enabled || options.residual_echo_detector_enabled ||
-           options.level_estimation_enabled;
-  }
+  using Clock = std::chrono::steady_clock;
+  struct StreamState {
+    bool unsupported = false;
+    Clock::time_point success{};
+  };
+  StreamState capture_, render_;
+  Clock::time_point last_format_warning_{};
 
-  static bool IsSupported(size_t sample_rate,
-                          size_t channels,
-                          size_t frames) {
-    return (sample_rate == 8000 || sample_rate == 16000 ||
-            sample_rate == 32000 || sample_rate == 48000) &&
-           (channels == 1 || channels == 2) &&
-           frames == sample_rate / 100;
+  bool CheckFormat(StreamState& state, size_t rate, size_t channels, size_t frames) {
+    state.success = {};
+    state.unsupported = !rtc_audio::IsSupportedPcmFormat(rate, channels, frames);
+    const auto now = Clock::now();
+    if (state.unsupported && now - last_format_warning_ >= std::chrono::seconds(1)) {
+      last_format_warning_ = now;
+      LOG_WARN("APM skipped %zu Hz, %zu channels, %zu frames; expected %s",
+               rate, channels, frames, rtc_audio::kPcmFormatDescription);
+    }
+    return !state.unsupported;
   }
 
   mutable std::mutex mutex_;
@@ -84,6 +97,8 @@ class RtcAudioEchoCanceller::Impl {
   bool enabled_ = false;
   bool diagnostics_enabled_ = false;
   std::chrono::steady_clock::time_point last_diagnostics_time_{};
+  std::chrono::steady_clock::time_point last_delay_warning_{};
+  int last_stream_delay_ms_ = options_.stream_delay_base_ms;
   std::vector<int16_t> render_output_;
   size_t queued_playback_ms_ = 0;
 };
@@ -101,8 +116,23 @@ bool RtcAudioEchoCanceller::initialized() const {
 
 bool RtcAudioEchoCanceller::SetEnabled(bool enabled) {
   std::lock_guard<std::mutex> lock(impl_->mutex_);
-  impl_->enabled_ = enabled && impl_->initialized_;
+  impl_->enabled_ = enabled && impl_->initialized_ && HasAnyProcessing(impl_->options_);
+  impl_->capture_ = {};
+  impl_->render_ = {};
   return !enabled || impl_->enabled_;
+}
+
+RtcAudioEchoCanceller::Status RtcAudioEchoCanceller::status() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex_);
+  if (!impl_->initialized_) return Status::Uninitialized;
+  if (!impl_->enabled_) return Status::Disabled;
+  if (impl_->capture_.unsupported || impl_->render_.unsupported)
+    return Status::UnsupportedFormat;
+  const auto cutoff = Impl::Clock::now() - std::chrono::seconds(1);
+  if (impl_->capture_.success <= cutoff ||
+      (impl_->options_.aec_enabled && impl_->render_.success <= cutoff))
+    return Status::Waiting;
+  return Status::Active;
 }
 
 bool RtcAudioEchoCanceller::enabled() const {
@@ -111,8 +141,8 @@ bool RtcAudioEchoCanceller::enabled() const {
 }
 
 bool RtcAudioEchoCanceller::echo_cancellation_enabled() const {
-  std::lock_guard<std::mutex> lock(impl_->mutex_);
-  return impl_->enabled_ && impl_->options_.aec_enabled;
+  // 配置在构造后不变，状态查询统一检查最近一秒的双向处理结果。
+  return impl_->options_.aec_enabled && status() == Status::Active;
 }
 
 bool RtcAudioEchoCanceller::ProcessRenderFrame(const void* pcm,
@@ -120,20 +150,22 @@ bool RtcAudioEchoCanceller::ProcessRenderFrame(const void* pcm,
                                               size_t channels,
                                               size_t frames,
                                               size_t queued_playback_ms) {
-  if (pcm == nullptr || !Impl::IsSupported(sample_rate, channels, frames)) {
+  if (pcm == nullptr) {
     return false;
   }
   std::lock_guard<std::mutex> lock(impl_->mutex_);
-  if (!impl_->enabled_ || !impl_->options_.aec_enabled) {
+  if (!impl_->enabled_ || !impl_->options_.aec_enabled ||
+      !impl_->CheckFormat(impl_->render_, sample_rate, channels, frames)) {
     return false;
   }
-  impl_->queued_playback_ms_ = std::min<size_t>(queued_playback_ms, 200);
+  impl_->queued_playback_ms_ = std::min<size_t>(queued_playback_ms, 300);
 
   const webrtc::StreamConfig stream(static_cast<int>(sample_rate), channels);
   impl_->render_output_.resize(frames * channels);
   const int result = impl_->apm_->ProcessReverseStream(
       static_cast<const int16_t*>(pcm), stream, stream,
       impl_->render_output_.data());
+  if (result == 0) impl_->render_.success = Impl::Clock::now();
   return result == 0;
 }
 
@@ -143,12 +175,12 @@ bool RtcAudioEchoCanceller::ProcessCaptureFrame(
     size_t channels,
     size_t frames,
     std::vector<int16_t>* processed) {
-  if (pcm == nullptr || processed == nullptr ||
-      !Impl::IsSupported(sample_rate, channels, frames)) {
+  if (pcm == nullptr || processed == nullptr) {
     return false;
   }
   std::lock_guard<std::mutex> lock(impl_->mutex_);
-  if (!impl_->enabled_) {
+  if (!impl_->enabled_ ||
+      !impl_->CheckFormat(impl_->capture_, sample_rate, channels, frames)) {
     return false;
   }
 
@@ -156,28 +188,47 @@ bool RtcAudioEchoCanceller::ProcessCaptureFrame(
   processed->resize(sample_count);
   const webrtc::StreamConfig stream(static_cast<int>(sample_rate), channels);
   const int stream_delay_ms = static_cast<int>(std::min<size_t>(
-      60 + impl_->queued_playback_ms_, 300));
-  if (impl_->apm_->set_stream_delay_ms(stream_delay_ms) != 0 ||
-      impl_->apm_->ProcessStream(pcm, stream, stream, processed->data()) != 0) {
+      static_cast<size_t>(impl_->options_.stream_delay_base_ms) +
+          impl_->queued_playback_ms_, 300));
+  if (impl_->apm_->set_stream_delay_ms(stream_delay_ms) == 0) {
+    impl_->last_stream_delay_ms_ = stream_delay_ms;
+  } else {
+    // 延迟只是提示，恢复上次有效值，首次失败时回退到配置基准。
+    const int retry = impl_->apm_->set_stream_delay_ms(impl_->last_stream_delay_ms_);
+    const auto now = Impl::Clock::now();
+    if (now - impl_->last_delay_warning_ >= std::chrono::seconds(1)) {
+      impl_->last_delay_warning_ = now;
+      LOG_WARN("APM delay %d ms rejected, fallback %d ms result=%d",
+               stream_delay_ms, impl_->last_stream_delay_ms_, retry);
+    }
+  }
+  if (impl_->apm_->ProcessStream(pcm, stream, stream, processed->data()) != 0) {
     processed->clear();
     return false;
   }
   const auto now = std::chrono::steady_clock::now();
+  impl_->capture_.success = now;
   if (impl_->diagnostics_enabled_ &&
       now - impl_->last_diagnostics_time_ >= std::chrono::seconds(1)) {
     impl_->last_diagnostics_time_ = now;
     const auto stats = impl_->apm_->GetStatistics();
-    const int rms_dbfs = stats.output_rms_dbfs.has_value()
-                             ? *stats.output_rms_dbfs
-                             : -127;
-    const int voice_detected = stats.voice_detected.has_value()
-                                   ? (*stats.voice_detected ? 1 : 0)
-                                   : -1;
-    const double residual_echo = stats.residual_echo_likelihood.has_value()
-                                     ? *stats.residual_echo_likelihood
-                                     : -1.0;
-    LOG_INFO("[AudioProcessing] output_rms_dbfs=%d voice_detected=%d residual_echo_likelihood=%.3f",
-             rms_dbfs, voice_detected, residual_echo);
+    std::ostringstream summary;
+    const auto append = [&summary](const char* name, const auto& value) {
+      if (value.has_value()) summary << " " << name << "=" << *value;
+    };
+    append("output_rms_dbfs", stats.output_rms_dbfs);
+    append("voice_detected", stats.voice_detected);
+    append("residual_echo_likelihood", stats.residual_echo_likelihood);
+    append("delay_ms", stats.delay_ms);
+    append("delay_median_ms", stats.delay_median_ms);
+    append("delay_standard_deviation_ms", stats.delay_standard_deviation_ms);
+    append("echo_return_loss", stats.echo_return_loss);
+    append("echo_return_loss_enhancement", stats.echo_return_loss_enhancement);
+    append("divergent_filter_fraction", stats.divergent_filter_fraction);
+    append("residual_echo_likelihood_recent_max", stats.residual_echo_likelihood_recent_max);
+    if (summary.tellp() > 0) {
+      LOG_INFO("[AudioProcessing]%s", summary.str().c_str());
+    }
   }
   return true;
 }

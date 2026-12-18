@@ -1,20 +1,16 @@
 #include "dozer_rtc_edge/ros_audio_source.h"
 #include "dozer_rtc_edge/ros_context.h"
 
-#include <algorithm>
-#include <array>
 #include <atomic>
 #include <stdexcept>
 
 namespace rtc_edge {
 
 rtc_audio::AudioFrameView AudioFrameToView(const dozer_msgs::msg::AudioFrame& message) {
-  const std::array<uint32_t, 5> supported_rates{{8000, 16000, 32000, 44100, 48000}};
-  if (message.bits_per_sample != 16 || message.channels < 1 || message.channels > 2 ||
-      std::find(supported_rates.begin(), supported_rates.end(), message.sample_rate) ==
-          supported_rates.end() || message.frame_count != message.sample_rate / 100 ||
+  if (!rtc_audio::IsSupportedPcmFormat(message.sample_rate, message.channels,
+                                        message.frame_count, message.bits_per_sample) ||
       message.data.size() != static_cast<size_t>(message.frame_count) * message.channels * 2) {
-    throw std::invalid_argument("Expected a complete 10 ms signed 16-bit PCM frame");
+    throw std::invalid_argument(rtc_audio::kPcmFormatDescription);
   }
   rtc_audio::AudioFrameView frame;
   frame.bits_per_sample = message.bits_per_sample;
@@ -40,7 +36,8 @@ RosAudioSource::RosAudioSource(const std::string& topic,
   executor_options.context = context_;
   executor_ = std::make_unique<rclcpp::executors::SingleThreadedExecutor>(executor_options);
   subscription_ = node_->create_subscription<dozer_msgs::msg::AudioFrame>(
-      topic, rclcpp::SensorDataQoS().keep_last(2),
+      // 100 Hz 音频允许约 100 ms 的订阅线程调度抖动。
+      topic, rclcpp::SensorDataQoS().keep_last(10),
       [this, callback](dozer_msgs::msg::AudioFrame::ConstSharedPtr message) {
         rtc_audio::AudioFrameView frame;
         try {

@@ -771,6 +771,7 @@ class RtcConsoleApp {
       }
 
       window.PumpEvents(io, &should_close);
+      CheckAudioPlayback(now);
 
       io.DisplaySize = ImVec2(static_cast<float>(window.width()),
                               static_cast<float>(window.height()));
@@ -1646,13 +1647,32 @@ class RtcConsoleApp {
             }
             ImGui::EndTable();
           }
-          ImGui::TextDisabled("回声消除：%s",
+          if (ImGui::Button(mic_muted_.load() ? "取消静音" : "静音")) {
+            mic_muted_.store(!mic_muted_.load());
+            AppendLog(mic_muted_.load() ? "麦克风已静音" : "麦克风已取消静音");
+          }
+          ImGui::SameLine();
+          ImGui::Text("麦克风 %s", mic_muted_.load() ? "已静音" :
+              (audio_capture_.running() ? "采集中" : "未采集"));
+          if (output_enabled_.load() &&
+              (!remote_audio_player_.running() || playback_errors_.load() >= 3)) {
+            ImGui::TextColored(ImVec4(1, 0.55f, 0.25f, 1), "播放异常，正在重试");
+          }
+          ImGui::TextDisabled("回声消除（近 1 秒）：%s",
               RtcAudioEchoCancellationEnabled() ? "已启用" : "未启用");
 
           if (ImGui::CollapsingHeader("媒体统计")) {
             ImGui::Text("接收：视频 %llu 帧 / 音频 %llu 帧",
                 static_cast<unsigned long long>(remote_video_frames_.load()),
                 static_cast<unsigned long long>(remote_audio_frames_.load()));
+            const auto playback = remote_audio_player_.stats();
+            ImGui::Text("采集 %llu 帧 / 播放入队成功 %llu 帧",
+                static_cast<unsigned long long>(captured_audio_frames_.load()),
+                static_cast<unsigned long long>(playback.pushed_frames - session_playback_.pushed_frames));
+            ImGui::Text("播放丢旧 %llu / 硬清 %llu / 失败 %llu",
+                static_cast<unsigned long long>(playback.dropped_old_frames - session_playback_.dropped_old_frames),
+                static_cast<unsigned long long>(playback.hard_clears - session_playback_.hard_clears),
+                static_cast<unsigned long long>(playback.failed_pushes - session_playback_.failed_pushes));
             ImGui::Text("本地音频发送：%llu 帧",
                 static_cast<unsigned long long>(local_audio_frames_.load()));
           }
@@ -4247,6 +4267,8 @@ class RtcConsoleApp {
     remote_video_frames_.store(0);
     remote_audio_frames_.store(0);
     local_audio_frames_.store(0);
+    captured_audio_frames_.store(0);
+    session_playback_ = remote_audio_player_.stats();
     remote_video_frame_seq_.store(0);
     ReleaseVideoTextures();
   }
@@ -4315,7 +4337,7 @@ class RtcConsoleApp {
   void EnsureAudioSource() {
     if (!audio_source_added_) {
       AddAudioSource();
-    } else {
+    } else if (!audio_capture_.running()) {
       ApplyAudioInputSelection();
     }
   }
@@ -4358,6 +4380,8 @@ class RtcConsoleApp {
     const bool started = audio_capture_.Start(
         capture_options,
         [this](const rtc_audio::AudioFrameView& frame) {
+          captured_audio_frames_.fetch_add(1, std::memory_order_relaxed);
+          if (mic_muted_.load()) return;
           RtcPCMData pcm;
           pcm.bits_per_sample = frame.bits_per_sample;
           pcm.sample_rate = frame.sample_rate;
@@ -4372,13 +4396,30 @@ class RtcConsoleApp {
         },
         &error_message);
     if (!started) {
-      AppendLog(error_message);
+      AppendLog("麦克风启动失败（" + choice.label + "）" + error_message);
       return;
     }
     AppendLog(std::string("音频输入已启动：") + choice.label);
   }
 
+  // 设备重开和设备选择均在 UI 线程进行，音频接收线程只记录失败。
+  void CheckAudioPlayback(std::chrono::steady_clock::time_point now) {
+    if (!output_enabled_.load() || now < next_playback_check_) return;
+    const auto failed = remote_audio_player_.stats().failed_pushes;
+    if (failed != logged_playback_failures_) {
+      AppendLog("音频播放入队失败，累计 " + std::to_string(failed) + " 帧");
+      logged_playback_failures_ = failed;
+    }
+    next_playback_check_ = now + std::chrono::seconds(1);
+    if (!remote_audio_player_.running() || playback_errors_.load() >= 3) {
+      AppendLog("尝试重新打开音频输出设备");
+      ApplyAudioOutputSelection();
+    }
+  }
+
   void ApplyAudioOutputSelection() {
+    output_enabled_.store(false);
+    playback_errors_.store(0);
     remote_audio_player_.Stop();
     if (options_.no_render || selected_audio_output_ < 0 ||
         selected_audio_output_ >=
@@ -4397,8 +4438,11 @@ class RtcConsoleApp {
       playback_options.device_name = choice.label;
     }
     std::string error_message;
-    if (!remote_audio_player_.Start(playback_options, &error_message)) {
-      AppendLog(error_message);
+    next_playback_check_ = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    const bool opened = remote_audio_player_.Start(playback_options, &error_message);
+    output_enabled_.store(true);
+    if (!opened) {
+      AppendLog("音频输出启动失败 " + error_message);
       return;
     }
     AppendLog(std::string("Audio output selected: ") + choice.label);
@@ -4787,7 +4831,7 @@ class RtcConsoleApp {
       return;
     }
     instance_->remote_audio_frames_.fetch_add(1);
-    if (!instance_->options_.no_render) {
+    if (instance_->output_enabled_.load()) {
       rtc_audio::AudioFrameView frame;
       frame.bits_per_sample = bits_per_sample;
       frame.sample_rate = sample_rate;
@@ -4796,6 +4840,7 @@ class RtcConsoleApp {
       frame.data = audio_data;
       frame.data_size = sz_audio_data;
       if (instance_->remote_audio_player_.PushFrame(frame)) {
+        instance_->playback_errors_.store(0);
         RtcPCMData pcm;
         pcm.bits_per_sample = bits_per_sample;
         pcm.sample_rate = sample_rate;
@@ -4805,6 +4850,8 @@ class RtcConsoleApp {
         pcm.sz_buffer = sz_audio_data;
         RtcProcessAudioRenderFrame(
             &pcm, instance_->remote_audio_player_.queued_duration_ms());
+      } else {
+        instance_->playback_errors_.fetch_add(1);
       }
     }
   }
@@ -4926,6 +4973,13 @@ class RtcConsoleApp {
   rtc_console::VehicleControlTargetRegistry vehicle_control_targets_;
   rtc_audio::AudioCapture audio_capture_;
   rtc_audio::AudioPlayback remote_audio_player_;
+  std::atomic<bool> mic_muted_{false};
+  std::atomic<bool> output_enabled_{false};
+  std::atomic<uint64_t> captured_audio_frames_{0};
+  std::atomic<uint64_t> playback_errors_{0};
+  uint64_t logged_playback_failures_ = 0;
+  rtc_audio::AudioPlaybackStats session_playback_;
+  std::chrono::steady_clock::time_point next_playback_check_{};
   SDLOpenGLWindow* ui_window_ = nullptr;
 
   std::mutex log_mutex_;
@@ -5007,7 +5061,7 @@ class RtcConsoleApp {
   int selected_video_source_ = 0;
   std::vector<AudioDeviceChoice> audio_input_choices_;
   std::vector<AudioDeviceChoice> audio_output_choices_;
-  int selected_audio_input_ = 0;
+  int selected_audio_input_ = 1;
   int selected_audio_output_ = 1;
 
   std::vector<std::string> rooms_;

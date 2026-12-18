@@ -81,6 +81,7 @@ public:
 		const vts_rtc::ChannelNetworkStatsHandler& channel_network_stats_handler);
 	~RtcConnectionManager();
 	bool Init();
+	void Shutdown();
 
 	bool AddDataChannel(const std::string& label,
 		vts_rtc::PriorityType priority, bool ordered, int max_retransmits);
@@ -187,6 +188,7 @@ private:
 	SteadyTimer stats_report_timer_ = nullptr;
 	std::shared_ptr<SimpleWeb::io_context> stats_report_io_context_ = nullptr;
 	bool stats_report_inited_ = false;
+	bool shutting_down_ = false;  // 仅在 logic_thread_ 上访问
 
 	std::map<vts_rtc::AudioSourceId,
 		rtc::scoped_refptr<webrtc::AudioSourceInterface>>
@@ -196,6 +198,8 @@ private:
 
 	std::map<std::string, webrtc::DataChannelInit> label_datachannelinit_map_;
 
+	mutable std::mutex adm_mutex_;
+	rtc::scoped_refptr<RtcExternalAudioDeviceModule> AudioDevice() const;
 	rtc::scoped_refptr<RtcExternalAudioDeviceModule>
 		external_audio_device_module_;
 	rtc::scoped_refptr<webrtc::AudioDeviceModule> audio_device_moudle_;

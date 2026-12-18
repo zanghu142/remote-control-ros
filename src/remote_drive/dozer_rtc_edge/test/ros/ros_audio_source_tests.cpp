@@ -29,7 +29,7 @@ void Reject(const std::function<void()>& operation) {
 }
 
 void TestValidation() {
-  for (uint32_t rate : {8000, 16000, 32000, 44100, 48000}) {
+  for (uint32_t rate : {8000, 16000, 32000, 48000}) {
     for (uint16_t channels : {1, 2}) {
       dozer_msgs::msg::AudioFrame message;
       message.sample_rate = rate;
@@ -50,6 +50,11 @@ void TestValidation() {
       Reject([&] { rtc_edge::AudioFrameToView(invalid); });
       invalid = message;
       invalid.channels = 3;
+      Reject([&] { rtc_edge::AudioFrameToView(invalid); });
+      invalid = message;
+      invalid.sample_rate = 44100;
+      invalid.frame_count = 441;
+      invalid.data.resize(441 * channels * 2);
       Reject([&] { rtc_edge::AudioFrameToView(invalid); });
       invalid = message;
       invalid.sample_rate = 12000;

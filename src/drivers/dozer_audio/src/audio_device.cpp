@@ -15,7 +15,9 @@ namespace rtc_audio {
 namespace {
 
 constexpr size_t kMaxCaptureQueuedMs = 20;
-constexpr size_t kMaxPlaybackQueuedMs = 30;
+// 60 ms 兼顾对讲延迟和短时抖动容忍度。
+constexpr size_t kMaxPlaybackQueuedMs = 60;
+constexpr size_t kHardPlaybackQueuedMs = 300;
 
 bool InitializeAudioSubsystem(std::string* error_message) {
   if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -186,14 +188,12 @@ class AudioCapture::Impl {
       }
       return false;
     }
-    if (options.sample_rate <= 0 || options.sample_rate > 384000 ||
-        options.channels <= 0 || options.channels > 32 ||
-        options.frame_duration_ms <= 0 || options.frame_duration_ms > 1000 ||
-        (static_cast<int64_t>(options.sample_rate) *
-             options.frame_duration_ms) %
-            1000 != 0) {
+    if (options.frame_duration_ms != kPcmFrameMs ||
+        !IsSupportedPcmFormat(options.sample_rate, options.channels,
+                              options.sample_rate / 100)) {
       if (error_message != nullptr) {
-        *error_message = "Invalid audio capture format";
+        *error_message = std::string("Invalid audio capture format: ") +
+                         kPcmFormatDescription;
       }
       return false;
     }
@@ -370,6 +370,7 @@ class AudioPlayback::Impl {
   bool Start(const AudioPlaybackOptions& options,
              std::string* error_message) {
     Stop();
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!InitializeAudioSubsystem(error_message)) {
       return false;
     }
@@ -407,52 +408,64 @@ class AudioPlayback::Impl {
   }
 
   bool PushFrame(const AudioFrameView& frame) {
-    if (!running_.load() || frame.data == nullptr || frame.data_size == 0 ||
-        frame.sample_rate == 0 || frame.sample_rate > 384000 ||
-        frame.number_of_channels == 0 || frame.number_of_channels > 32 ||
-        frame.number_of_frames == 0) {
-      return false;
-    }
-    const size_t bytes_per_sample = frame.bits_per_sample / 8;
-    if (bytes_per_sample == 0 ||
-        frame.number_of_channels >
-            std::numeric_limits<size_t>::max() / bytes_per_sample ||
-        frame.number_of_frames >
-            std::numeric_limits<size_t>::max() /
-                (bytes_per_sample * frame.number_of_channels)) {
-      return false;
-    }
-    const size_t expected_size = bytes_per_sample *
-                                 frame.number_of_channels *
-                                 frame.number_of_frames;
-    if (expected_size != frame.data_size ||
-        frame.sample_rate > static_cast<size_t>(std::numeric_limits<int>::max()) ||
-        frame.number_of_channels >
-            static_cast<size_t>(std::numeric_limits<int>::max()) ||
-        frame.data_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
-      return false;
-    }
-
     std::lock_guard<std::mutex> lock(mutex_);
-    if (!running_.load()) {
+    if (!running_.load() || !frame.data ||
+        !IsSupportedPcmFormat(frame.sample_rate, frame.number_of_channels,
+                              frame.number_of_frames, frame.bits_per_sample) ||
+        frame.data_size != frame.number_of_frames * frame.number_of_channels *
+                               sizeof(int16_t) ||
+        !EnsureStream(frame) || !SDL_LockAudioStream(stream_)) {
+      ++stats_.failed_pushes;
       return false;
     }
-    if (!EnsureStream(frame)) {
-      return false;
-    }
-    const size_t bytes_per_second = bytes_per_sample *
-                                    frame.number_of_channels *
-                                    frame.sample_rate;
+    // 同一把 SDL 流锁保护检查、丢旧和入队，避免设备在中途消费。
+    std::unique_ptr<SDL_AudioStream, decltype(&SDL_UnlockAudioStream)>
+        unlock(stream_, SDL_UnlockAudioStream);
+    const size_t bytes_per_second =
+        sizeof(int16_t) * frame.number_of_channels * frame.sample_rate;
     const size_t max_queued_bytes =
         bytes_per_second * kMaxPlaybackQueuedMs / 1000;
-    const int queued = SDL_GetAudioStreamQueued(stream_);
-    if (queued > 0 &&
-        static_cast<size_t>(queued) + frame.data_size > max_queued_bytes) {
-      // 播放侧优先保留最新语音，避免声卡时钟漂移累积成长延迟。
-      SDL_ClearAudioStream(stream_);
+    const size_t hard_limit_bytes =
+        bytes_per_second * kHardPlaybackQueuedMs / 1000;
+    int queued = SDL_GetAudioStreamQueued(stream_);
+    if (queued > static_cast<int>(hard_limit_bytes)) {
+      if (!SDL_ClearAudioStream(stream_)) {
+        ++stats_.failed_pushes;
+        return false;
+      }
+      ++stats_.hard_clears;
+      queued = 0;
     }
-    return SDL_PutAudioStreamData(stream_, frame.data,
-                                  static_cast<int>(frame.data_size));
+    while (queued >= 0 && static_cast<size_t>(queued) + frame.data_size >
+                              max_queued_bytes) {
+      // Queued 是输入字节，GetData 却按设备输出格式读取，重采样时也只丢 10 ms。
+      SDL_AudioSpec output{};
+      if (!SDL_GetAudioStreamFormat(stream_, nullptr, &output) || output.freq <= 0) {
+        ++stats_.failed_pushes;
+        return false;
+      }
+      const int bytes = output.freq * kPcmFrameMs / 1000 * SDL_AUDIO_FRAMESIZE(output);
+      discard_buffer_.resize(bytes);
+      if (bytes == 0 || SDL_GetAudioStreamData(stream_, discard_buffer_.data(),
+                                               bytes) != bytes) {
+        ++stats_.failed_pushes;
+        return false;
+      }
+      ++stats_.dropped_old_frames;
+      const int remaining = SDL_GetAudioStreamQueued(stream_);
+      if (remaining >= queued) {
+        ++stats_.failed_pushes;
+        return false;
+      }
+      queued = remaining;
+    }
+    if (queued < 0 || !SDL_PutAudioStreamData(stream_, frame.data,
+                                static_cast<int>(frame.data_size))) {
+      ++stats_.failed_pushes;
+      return false;
+    }
+    ++stats_.pushed_frames;
+    return true;
   }
 
   size_t queued_duration_ms() const {
@@ -466,9 +479,10 @@ class AudioPlayback::Impl {
     if (bytes_per_second == 0) {
       return 0;
     }
-    size_t queued_ms = queued_bytes > 0
-                           ? static_cast<size_t>(queued_bytes) * 1000 /
-                                 bytes_per_second
+    // 估算最近一次入队帧首样本出声时间，扣掉该帧本身，最低为零。
+    const size_t frame_bytes = bytes_per_second * kPcmFrameMs / 1000;
+    size_t queued_ms = queued_bytes > static_cast<int>(frame_bytes)
+                           ? (queued_bytes - frame_bytes) * 1000 / bytes_per_second
                            : 0;
 
     SDL_AudioSpec device_format;
@@ -481,7 +495,13 @@ class AudioPlayback::Impl {
       queued_ms += static_cast<size_t>(device_buffer_frames) * 1000 /
                    static_cast<size_t>(device_format.freq);
     }
+    // SDL 流排队字节加设备缓冲帧估算，扣除刚推入帧，不含 OS/驱动不确定延迟。
     return queued_ms;
+  }
+
+  AudioPlaybackStats stats() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return stats_;
   }
 
   void Clear() {
@@ -558,6 +578,8 @@ class AudioPlayback::Impl {
   size_t sample_rate_ = 0;
   size_t channels_ = 0;
   mutable std::mutex mutex_;
+  AudioPlaybackStats stats_;
+  std::vector<char> discard_buffer_;
   std::atomic<bool> running_{false};
   bool audio_initialized_ = false;
 };
@@ -592,6 +614,8 @@ bool AudioPlayback::PushFrame(const AudioFrameView& frame) {
 size_t AudioPlayback::queued_duration_ms() const {
   return impl_->queued_duration_ms();
 }
+
+AudioPlaybackStats AudioPlayback::stats() const { return impl_->stats(); }
 
 void AudioPlayback::Clear() { impl_->Clear(); }
 

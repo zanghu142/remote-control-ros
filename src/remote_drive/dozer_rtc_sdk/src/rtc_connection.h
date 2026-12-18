@@ -26,6 +26,7 @@ public:
 	RtcConnectionBase();
 	virtual ~RtcConnectionBase();
 
+	void DetachMediaSinks();
 	void InitObserverCallbacks();
 	PeerConnState GetPeerConnectionState() const;
 	bool DataChannelExisted(const std::string& label) const;

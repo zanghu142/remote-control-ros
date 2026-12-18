@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rtc_types.h"
+#include <api/media_stream_interface.h>
 #include <api/video/video_frame.h>
 #include <api/video/video_sink_interface.h>
 #include <common_video/libyuv/include/webrtc_libyuv.h>
@@ -36,6 +37,8 @@ public:
 
 private:
 	const size_t kDimension = 4;
+	// trackid_ 是对外的 stream ID，解绑必须使用原始 track。
+	rtc::scoped_refptr<webrtc::VideoTrackInterface> track_;
 	std::string trackid_;
 	size_t width_ = 0, height_ = 0;
 	std::vector<unsigned char> buffer_;

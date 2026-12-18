@@ -6,6 +6,7 @@
   <maintainer email="todo@example.com">TODO</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>dozer_audio</build_depend>
   <depend>dozer_media_vendor</depend>
   <depend>libssl-dev</depend>
   <depend>libv4l-dev</depend>

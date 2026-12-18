@@ -65,9 +65,9 @@ ros2 run dozer_rtc_edge rtc_edge --config "$PWD/src/system/dozer_bringup/config/
 ## 音频订阅
 
 `edge.audio.input_enabled` 控制是否发送采集音频，`input_topic` 默认 `/audio/capture`，
-消息类型为 `dozer_msgs/msg/AudioFrame`。输入 QoS 为 SensorData、KeepLast(2)，收到完整
+消息类型为 `dozer_msgs/msg/AudioFrame`。输入 QoS 为 SensorData、KeepLast(10)，收到完整
 10 ms、16 位有符号 PCM 后同步调用 RTC 发送接口；错误采样率、声道、帧数或字节数会丢弃并限频告警。
-采样率支持 8000、16000、32000、44100、48000 Hz，声道支持 1 或 2；格式来自消息。
+采样率支持 8000、16000、32000、48000 Hz，声道支持 1 或 2；格式来自消息。
 设备名、采样率、声道配置已移到 `dozer_bringup/config/audio.yaml`。
 旧配置的 `input_device`、`sample_rate`、`channels` 不再生效；没有 `input_topic` 时使用默认话题，
 不会退回直接录音。没有采集发布者时不发送输入音频，节点可晚于 edge 启动。

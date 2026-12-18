@@ -35,6 +35,15 @@ class RtcStatistics {
       vts_rtc::SessionId session_id,
       const rtc::scoped_refptr<const webrtc::RTCStatsReport>& report);
 
+  void ReportAudio(vts_rtc::SessionId session_id,
+                   const webrtc::RTCStatsReport& report);
+  struct AudioHistory {
+    int64_t timestamp_us = -1;
+    uint64_t bytes = 0;
+  };
+  std::map<vts_rtc::SessionId, std::map<std::pair<bool, uint32_t>, AudioHistory>>
+      audio_history_;
+
   struct OutboundVideoHistory {
     bool initialized = false;
     uint64_t bytes_sent = 0;

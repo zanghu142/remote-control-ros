@@ -12,6 +12,18 @@ namespace rtc_audio {
 
 constexpr uint32_t kSystemDefaultDeviceId = 0;
 
+constexpr int kPcmFrameMs = 10;
+constexpr size_t kPcmBits = 16;
+constexpr const char* kPcmFormatDescription =
+    "8000/16000/32000/48000 Hz, 1 or 2 channels, 10 ms signed 16-bit PCM";
+
+constexpr bool IsSupportedPcmFormat(size_t rate, size_t channels,
+                                    size_t frames, size_t bits = kPcmBits) {
+  return (rate == 8000 || rate == 16000 || rate == 32000 || rate == 48000) &&
+         (channels == 1 || channels == 2) && bits == kPcmBits &&
+         frames == rate * kPcmFrameMs / 1000;
+}
+
 struct AudioDeviceInfo {
   // 设备 ID 仅用于区分本次枚举结果，重新打开设备时应使用名称。
   uint32_t id = kSystemDefaultDeviceId;
@@ -31,11 +43,18 @@ struct AudioCaptureOptions {
   std::string device_name;
   int sample_rate = 48000;
   int channels = 1;
-  int frame_duration_ms = 10;
+  int frame_duration_ms = kPcmFrameMs;
 };
 
 struct AudioPlaybackOptions {
   std::string device_name;
+};
+
+struct AudioPlaybackStats {
+  uint64_t pushed_frames = 0;
+  uint64_t dropped_old_frames = 0;
+  uint64_t hard_clears = 0;
+  uint64_t failed_pushes = 0;
 };
 
 // 帧数据只在回调调用期间有效，异步处理前必须复制。
@@ -81,7 +100,10 @@ class AudioPlayback {
   bool Start(const AudioPlaybackOptions& options,
              std::string* error_message);
   bool PushFrame(const AudioFrameView& frame);
+  // 最近入队帧到预计出声的时间，扣除该帧，含设备缓冲估计，不含 OS/驱动延迟。
   size_t queued_duration_ms() const;
+  // 实例累计值，重开设备时保留。
+  AudioPlaybackStats stats() const;
   void Clear();
   void Stop();
   bool running() const;

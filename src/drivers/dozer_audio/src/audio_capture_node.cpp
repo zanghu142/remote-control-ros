@@ -1,7 +1,5 @@
 #include "audio_capture_node.h"
 
-#include <algorithm>
-#include <array>
 #include <stdexcept>
 
 namespace dozer_audio {
@@ -12,14 +10,12 @@ AudioCaptureNode::AudioCaptureNode(const rclcpp::NodeOptions& options)
   capture_options.device_name = declare_parameter<std::string>("device_name", "default");
   const auto sample_rate = declare_parameter<int64_t>("sample_rate", 48000);
   const auto channels = declare_parameter<int64_t>("channels", 1);
-  const std::array<int64_t, 5> supported_rates{{8000, 16000, 32000, 44100, 48000}};
-  if (std::find(supported_rates.begin(), supported_rates.end(), sample_rate) ==
-          supported_rates.end() || channels < 1 || channels > 2) {
-    throw std::invalid_argument("Audio requires a supported sample rate and one or two channels");
+  if (!rtc_audio::IsSupportedPcmFormat(sample_rate, channels, sample_rate / 100)) {
+    throw std::invalid_argument(std::string("Audio requires ") +
+                                rtc_audio::kPcmFormatDescription);
   }
   capture_options.sample_rate = static_cast<int>(sample_rate);
   capture_options.channels = static_cast<int>(channels);
-  capture_options.frame_duration_ms = 10;
   frame_id_ = declare_parameter<std::string>("frame_id", "microphone");
   const auto topic = declare_parameter<std::string>("topic", "/audio/capture");
   publisher_ = create_publisher<dozer_msgs::msg::AudioFrame>(

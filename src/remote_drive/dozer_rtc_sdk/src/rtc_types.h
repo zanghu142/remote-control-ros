@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <map>
@@ -72,6 +73,13 @@ enum class MediaChannelType {
 struct AudioNetStats {
 	std::string sourceid = "";
 	unsigned long int bitrate_bps = 0;
+	int32_t packets_lost = 0;
+	double jitter_ms = -1;
+	double jitter_buffer_delay_ms = -1;
+	uint64_t concealed_samples = 0;
+	double concealed_sample_ratio = -1;
+	double rtt_ms = -1;
+	std::string codec_name;
 };
 
 struct VideoNetStats {
@@ -151,7 +159,11 @@ struct EncodeParamsConfig {
 	int playout_delay_max_ms = -1;
 };
 
+// 采集缓冲、驱动和声学路径的固定延迟，按实测回环时间扣除播放队列后调节。
+constexpr int kDefaultStreamDelayBaseMs = 60;
+
 struct AudioProcessingConfig {
+	int stream_delay_base_ms = kDefaultStreamDelayBaseMs;
 	bool aec_enabled = false;
 	bool aec_mobile_mode = false;
 	bool noise_suppression_enabled = false;
@@ -170,6 +182,14 @@ struct AudioProcessingConfig {
 	float agc2_extra_saturation_margin_db = 2.0f;
 	bool residual_echo_detector_enabled = false;
 	bool level_estimation_enabled = false;
+};
+
+struct AudioNetworkConfig {
+	// -1 表示未配置，沿用 WebRTC 默认行为。
+	int network_adaptor = -1;
+	int max_bitrate_bps = -1;
+	int min_delay_ms = -1;
+	int max_packets = -1;
 };
 
 struct RtcConfig {
@@ -191,6 +211,7 @@ struct RtcConfig {
 	bool use_codec_pool = false;
 	std::vector<unsigned int> codecs;
 	AudioProcessingConfig audio_processing;
+	AudioNetworkConfig audio_network;
 
 	bool use_NVENC = false;
 #ifdef _WIN32

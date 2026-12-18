@@ -17,6 +17,7 @@ void RtcStatistics::Reset() {
   session_sender_media_ssrc_vs_id_.clear();
   session_receiver_media_id_vs_ssrc_.clear();
   net_stats_.clear();
+  audio_history_.clear();
   prev_total_packet_send_delay_.clear();
   prev_jitter_buffer_delay_.clear();
   prev_jitter_buffer_emitted_count_.clear();
@@ -44,6 +45,7 @@ void RtcStatistics::AddSessionReceiversMediaSsrcVsId(
 
 void RtcStatistics::RemoveSessionMediaSsrcVsId(
     vts_rtc::SessionId remote_sessionid) {
+  audio_history_.erase(remote_sessionid);
   for (auto it = video_delay_windows_.begin(); it != video_delay_windows_.end();) {
     if (it->first.first == remote_sessionid) {
       it = video_delay_windows_.erase(it);
@@ -102,6 +104,95 @@ void RtcStatistics::ResetHistoryNetStats(vts_rtc::VideoSourceId sourceid) {
   prev_total_packet_send_delay_.erase(sourceid);
   prev_jitter_buffer_delay_.erase(sourceid);
   prev_jitter_buffer_emitted_count_.erase(sourceid);
+}
+
+// 音频报告没有固定的对象 ID，按类型和 SSRC 关联，避免与视频历史混用。
+void RtcStatistics::ReportAudio(vts_rtc::SessionId session_id,
+                                const webrtc::RTCStatsReport& report) {
+  auto emit = [&](const webrtc::RTCRTPStreamStats& stream, bool input,
+                  const webrtc::RTCStatsMember<uint64_t>& bytes,
+                  const auto* receiver) {
+    if (!stream.ssrc.is_defined() ||
+        !((stream.kind.is_defined() && *stream.kind == "audio") ||
+          (stream.media_type.is_defined() && *stream.media_type == "audio"))) return;
+    const uint32_t ssrc = *stream.ssrc;
+    vts_rtc::NetStats result;
+    result.input = input;
+    auto& audio = result.audio_stats;
+    if (input) {
+      for (const auto& entry : session_receiver_media_id_vs_ssrc_[session_id]) {
+        if (entry.second == ssrc) audio.sourceid = entry.first;
+      }
+    } else {
+      const auto& senders = session_sender_media_ssrc_vs_id_[session_id];
+      auto it = senders.find(ssrc);
+      if (it != senders.end()) audio.sourceid = it->second;
+    }
+    const auto* track = stream.track_id.is_defined()
+        ? report.GetAs<webrtc::RTCMediaStreamTrackStats>(*stream.track_id) : nullptr;
+    if (audio.sourceid.empty()) {
+      audio.sourceid = track && track->track_identifier.is_defined()
+          ? *track->track_identifier : std::to_string(ssrc);
+    }
+    if (bytes.is_defined()) {
+      auto& prev = audio_history_[session_id][{input, ssrc}];
+      const int64_t now = report.timestamp_us();
+      if (prev.timestamp_us >= 0 && now > prev.timestamp_us && *bytes >= prev.bytes) {
+        audio.bitrate_bps = static_cast<unsigned long>(
+            (*bytes - prev.bytes) * 8000000.0 / (now - prev.timestamp_us));
+      }
+      if (now > prev.timestamp_us) prev = {now, *bytes};
+    }
+    if (stream.codec_id.is_defined()) {
+      const auto* codec = report.GetAs<webrtc::RTCCodecStats>(*stream.codec_id);
+      if (codec && codec->mime_type.is_defined()) audio.codec_name = *codec->mime_type;
+    }
+    if (receiver) {
+      if (receiver->packets_lost.is_defined()) audio.packets_lost = *receiver->packets_lost;
+      if (receiver->jitter.is_defined()) audio.jitter_ms = *receiver->jitter * 1000;
+      if (receiver->round_trip_time.is_defined())
+        audio.rtt_ms = *receiver->round_trip_time * 1000;
+    }
+    if (audio.rtt_ms < 0 && stream.transport_id.is_defined()) {
+      const auto* transport = report.GetAs<webrtc::RTCTransportStats>(*stream.transport_id);
+      if (transport && transport->selected_candidate_pair_id.is_defined()) {
+        const auto* pair = report.GetAs<webrtc::RTCIceCandidatePairStats>(
+            *transport->selected_candidate_pair_id);
+        if (pair && pair->current_round_trip_time.is_defined())
+          audio.rtt_ms = *pair->current_round_trip_time * 1000;
+      }
+    }
+    if (input && track) {
+      if (track->jitter_buffer_delay.is_defined() &&
+          track->jitter_buffer_emitted_count.is_defined() &&
+          *track->jitter_buffer_emitted_count > 0) {
+        audio.jitter_buffer_delay_ms = *track->jitter_buffer_delay * 1000 /
+                                       *track->jitter_buffer_emitted_count;
+      }
+      if (track->concealed_samples.is_defined()) {
+        audio.concealed_samples = *track->concealed_samples;
+        // 此版 RTCStats 没有 NetEq expand_rate，单独报告累计隐藏采样占比。
+        if (track->total_samples_received.is_defined() && *track->total_samples_received)
+          audio.concealed_sample_ratio = static_cast<double>(audio.concealed_samples) /
+                                         *track->total_samples_received;
+      }
+    }
+    LOG_INFO("[AudioRTP] session=%u %s source=%s codec=%s bps=%lu lost=%d "
+             "jitter_ms=%.2f buffer_ms=%.2f concealed=%llu ratio=%.4f rtt_ms=%.1f",
+             session_id, input ? "recv" : "send", audio.sourceid.c_str(),
+             audio.codec_name.c_str(), audio.bitrate_bps, audio.packets_lost,
+             audio.jitter_ms, audio.jitter_buffer_delay_ms,
+             static_cast<unsigned long long>(audio.concealed_samples),
+             audio.concealed_sample_ratio, audio.rtt_ms);
+    if (stats_report_callback_) stats_report_callback_(session_id, result);
+  };
+  for (auto* stream : report.GetStatsOfType<webrtc::RTCOutboundRTPStreamStats>()) {
+    const auto* remote = stream->remote_id.is_defined()
+        ? report.GetAs<webrtc::RTCRemoteInboundRtpStreamStats>(*stream->remote_id) : nullptr;
+    emit(*stream, false, stream->bytes_sent, remote);
+  }
+  for (auto* stream : report.GetStatsOfType<webrtc::RTCInboundRTPStreamStats>())
+    emit(*stream, true, stream->bytes_received, stream);
 }
 
 void RtcStatistics::LogNetworkDiagnostics(
@@ -310,6 +401,8 @@ void RtcStatistics::LogNetworkDiagnostics(
 void RtcStatistics::OnStatisticsReport(
     const vts_rtc::SessionId session_id,
     const rtc::scoped_refptr<const webrtc::RTCStatsReport>& report) {
+  if (!report) return;
+  ReportAudio(session_id, *report);
   LogNetworkDiagnostics(session_id, report);
   const auto sender_session_it =
       session_sender_media_ssrc_vs_id_.find(session_id);
@@ -344,14 +437,6 @@ void RtcStatistics::OnStatisticsReport(
       const webrtc::RTCOutboundRTPStreamStats* media_stats =
           (const webrtc::RTCOutboundRTPStreamStats*)(report->Get(outbound_str));
       if (media_stats != NULL) {
-        // 				if (*media_stats->media_type == "audio")
-        // { net_stats_out.audio_stats.sourceid = ssrc_vs_id.second;
-        // 					net_stats_out.audio_stats.bitrate_bps
-        // =
-        // (&media_stats->bytes_sent)->is_defined() ? *media_stats->bytes_sent *
-        // 8 : 0;
-        // 				}
-
         if ((&media_stats->media_type)->is_defined() &&
             *media_stats->media_type == "video") {
           net_stats_out.video_stats.sourceid = ssrc_vs_id.second;
@@ -805,17 +890,6 @@ void RtcStatistics::OnStatisticsReport(
       const webrtc::RTCInboundRTPStreamStats* media_stats =
           (const webrtc::RTCInboundRTPStreamStats*)(report->Get(inbound_str));
       if (media_stats != NULL) {
-        // 				if (*media_stats->kind == "audio") {
-        // 					net_stats_out.audio_stats.sourceid
-        // = id_vs_ssrc.first;
-        // net_stats_out.audio_stats.bitrate_bps =
-        // (&media_stats->bytes_received)->is_defined() ?
-        // *media_stats->bytes_received : 0;
-        // 					net_stats_[id_vs_ssrc.first].audio_stats.bitrate_bps
-        // = (&media_stats->bytes_received)->is_defined() ?
-        // *media_stats->bytes_received * 8 : 0;
-        // 				}
-
         if ((&media_stats->kind)->is_defined() &&
             *media_stats->kind == "video") {
           net_stats_out.video_stats.sourceid = id_vs_ssrc.first;
@@ -1015,12 +1089,6 @@ void RtcStatistics::OnStatisticsReport(
                 (const webrtc::RTCMediaStreamTrackStats*)(report->Get(
                     media_stream_trackid));
             if (media_stream_track_stats != NULL) {
-              // 							if
-              // (*media_stream_track_stats->kind == "audio") {
-              // 								net_stats_out.audio_stats.sourceid
-              // = id_vs_ssrc.first;
-              // 							}
-
               if (*media_stream_track_stats->kind == "video") {
                 net_stats_out.video_stats.sourceid = id_vs_ssrc.first;
                 net_stats_out.video_stats.width =

@@ -10,6 +10,7 @@ if(WIN32)
   return()
 endif()
 find_package(ament_cmake REQUIRED)
+find_package(dozer_audio REQUIRED)
 find_package(dozer_media_vendor REQUIRED)
 find_package(Threads REQUIRED)
 find_package(OpenSSL REQUIRED)
@@ -78,7 +79,7 @@ add_library(vtsrtc SHARED
   "${sdk}/statistics/rtc_statistics.cpp" "${sdk}/packet/pack.cpp" "${sdk}/packet/packetizer.cpp"
   "${sdk}/packet/depacketizer.cpp")
 target_include_directories(vtsrtc
-  PRIVATE "${sdk}" "${server}"
+  PRIVATE "${sdk}" "${server}" $<TARGET_PROPERTY:dozer_audio::dozer_audio,INTERFACE_INCLUDE_DIRECTORIES>
   PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/vtsrtc>" "$<INSTALL_INTERFACE:include/vtsrtc>")
 target_link_libraries(vtsrtc PRIVATE simple_web jetson_encoder)
 target_compile_definitions(vtsrtc PRIVATE ENABLE_ENCODE_PERF_STATS=0)
@@ -122,12 +123,18 @@ if(BUILD_TESTING)
   add_executable(rtc_video_delay_abi_tests test/rtc_video_delay_abi_tests.cpp)
   target_link_libraries(rtc_video_delay_abi_tests PRIVATE vtsrtc)
   add_test(NAME rtc_video_delay_abi_tests COMMAND rtc_video_delay_abi_tests)
+  add_executable(rtc_audio_lifecycle_tests test/rtc_audio_lifecycle_tests.cpp)
+  target_link_libraries(rtc_audio_lifecycle_tests PRIVATE vtsrtc Threads::Threads)
+  add_test(NAME rtc_audio_lifecycle_tests COMMAND rtc_audio_lifecycle_tests)
+  set_tests_properties(rtc_audio_lifecycle_tests PROPERTIES TIMEOUT 30)
   foreach(name IN ITEMS data_channel_observer_tests rtc_external_audio_device_tests)
     add_executable(${name} test/${name}.cpp)
     target_include_directories(${name} PRIVATE "${sdk}")
     target_link_libraries(${name} PRIVATE webrtc_dependencies)
     if(name STREQUAL "rtc_external_audio_device_tests")
+      target_include_directories(${name} PRIVATE $<TARGET_PROPERTY:dozer_audio::dozer_audio,INTERFACE_INCLUDE_DIRECTORIES>)
       target_sources(${name} PRIVATE
+        "${sdk}/statistics/rtc_statistics.cpp"
         "${sdk}/rtc_audio_echo_canceller.cpp"
         "${sdk}/log/log_manager.cpp")
       target_link_libraries(${name} PRIVATE dozer_media_vendor::headers)

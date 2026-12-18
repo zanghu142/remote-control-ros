@@ -66,7 +66,8 @@ add_library(vtsrtc SHARED
   "${sdk}/statistics/rtc_statistics.cpp" "${sdk}/packet/pack.cpp"
   "${sdk}/packet/packetizer.cpp" "${sdk}/packet/depacketizer.cpp")
 target_include_directories(vtsrtc PUBLIC "${sdk_root}/include/vtsrtc"
-  PRIVATE "${sdk}" "${sdk_root}/signaling" "${asio_SOURCE_DIR}/asio/include"
+  PRIVATE "${workspace}/src/drivers/dozer_audio/include"
+  "${sdk}" "${sdk_root}/signaling" "${asio_SOURCE_DIR}/asio/include"
   "${workspace}/vendor/Simple-Web-Server" "${workspace}/vendor/Simple-WebSocket-Server")
 set_target_properties(vtsrtc console_nvdec PROPERTIES CXX_STANDARD 14 MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
 target_compile_definitions(vtsrtc PRIVATE RTC_DLL_EXPORTS

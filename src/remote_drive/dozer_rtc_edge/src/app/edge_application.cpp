@@ -665,7 +665,24 @@ class EdgeAudioModule {
     frame.number_of_frames = number_of_frames;
     frame.data = audio_data;
     frame.data_size = audio_data_size;
-    if (playback_.PushFrame(frame)) {
+    const bool accepted = playback_.PushFrame(frame);
+    const auto stats = playback_.stats();
+    if (!accepted || stats.dropped_old_frames || stats.hard_clears) {
+      std::lock_guard<std::mutex> lock(playback_log_mutex_);
+      const auto now = std::chrono::steady_clock::now();
+      if (now >= next_playback_log_ &&
+          (stats.failed_pushes != logged_.failed_pushes ||
+           stats.dropped_old_frames != logged_.dropped_old_frames ||
+           stats.hard_clears != logged_.hard_clears)) {
+        next_playback_log_ = now + std::chrono::seconds(1);
+        logged_ = stats;
+        rtc_logging::LogInfo("Audio playback dropped_old=" +
+            std::to_string(stats.dropped_old_frames) + " hard_clears=" +
+            std::to_string(stats.hard_clears) + " failed=" +
+            std::to_string(stats.failed_pushes));
+      }
+    }
+    if (accepted) {
       RtcPCMData pcm;
       pcm.bits_per_sample = bits_per_sample;
       pcm.sample_rate = sample_rate;
@@ -682,6 +699,9 @@ class EdgeAudioModule {
   RtcSession* rtc_session_ = nullptr;
   std::unique_ptr<rtc_edge::RosAudioSource> input_;
   rtc_audio::AudioPlayback playback_;
+  std::mutex playback_log_mutex_;
+  std::chrono::steady_clock::time_point next_playback_log_{};
+  rtc_audio::AudioPlaybackStats logged_;
 };
 
 RtcSession::DataChannelConfig MakeDataChannel(

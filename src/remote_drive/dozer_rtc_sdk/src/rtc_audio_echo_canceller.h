@@ -15,6 +15,9 @@ class RtcAudioEchoCanceller {
   RtcAudioEchoCanceller(const RtcAudioEchoCanceller&) = delete;
   RtcAudioEchoCanceller& operator=(const RtcAudioEchoCanceller&) = delete;
 
+  enum class Status { Uninitialized, Disabled, Waiting, UnsupportedFormat, Active };
+  static bool HasAnyProcessing(const vts_rtc::AudioProcessingConfig& options);
+  Status status() const;
   bool initialized() const;
   bool SetEnabled(bool enabled);
   bool enabled() const;

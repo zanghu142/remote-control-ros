@@ -1,4 +1,5 @@
 #include "rtc.h"
+#include "rtc_audio_config.h"
 #include "log/log_manager.h"
 #include <algorithm>
 #include <cctype>
@@ -69,6 +70,14 @@ bool ParseAudioProcessingConfig(const json& audio,
 		return true;
 	};
 	auto& config = rtc_config->audio_processing;
+	if (processing.contains("stream_delay_base_ms")) {
+		const auto& delay = processing["stream_delay_base_ms"];
+		if (!delay.is_number_integer() || delay < 0 || delay > 300) {
+			LOG_ERROR("audio.processing.stream_delay_base_ms must be an integer from 0 to 300");
+			return false;
+		}
+		config.stream_delay_base_ms = delay.get<int>();
+	}
 	if (!read_bool("aec", "enabled", &config.aec_enabled) ||
 		!read_bool("noise_suppression", "enabled", &config.noise_suppression_enabled) ||
 		!read_bool("high_pass_filter", "enabled", &config.high_pass_filter_enabled) ||
@@ -205,7 +214,8 @@ std::shared_ptr<RtcAgent> RtcAgent::Create(
 	// convert json object to RtcConfig variable
 	RtcConfig rtc_config;
 	if (rtc_cfg_obj.contains("audio")) {
-		if (!ParseAudioProcessingConfig(rtc_cfg_obj["audio"], &rtc_config)) {
+		if (!ParseAudioProcessingConfig(rtc_cfg_obj["audio"], &rtc_config) ||
+			!ParseAudioNetworkConfig(rtc_cfg_obj["audio"], &rtc_config.audio_network)) {
 			return nullptr;
 		}
 	}
@@ -502,9 +512,11 @@ RtcAgent::RtcAgent(
 }
 
 RtcAgent::~RtcAgent() {
-	logic_thread_->PostTask(RTC_FROM_HERE, [this]() {
-		rtc_device_manager_ = nullptr;
+	logic_thread_->Invoke<void>(RTC_FROM_HERE, [this]() {
+		// 保留强引用直到统计线程和媒体回调均已退出，避免在回调线程析构。
+		if (rtc_conn_manager_) rtc_conn_manager_->Shutdown();
 		rtc_conn_manager_ = nullptr;
+		rtc_device_manager_ = nullptr;
 		});
 	logic_thread_->Stop();
 }

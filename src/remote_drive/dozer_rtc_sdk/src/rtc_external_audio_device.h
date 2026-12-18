@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rtc_types.h"
+#include "rtc_audio/audio_device.h"
 #include "rtc_audio_echo_canceller.h"
 
 #include <modules/audio_device/include/audio_device_default.h>
@@ -20,7 +21,7 @@ class RtcExternalAudioDeviceModule
       : echo_canceller_(audio_processing) {}
 
   ~RtcExternalAudioDeviceModule() override {
-    StopPlayout();
+    Terminate();
   }
 
   int32_t ActiveAudioLayer(AudioLayer* audio_layer) const override {
@@ -33,6 +34,10 @@ class RtcExternalAudioDeviceModule
 
   int32_t RegisterAudioCallback(
       webrtc::AudioTransport* audio_callback) override {
+    // 等待两个方向已取得的裸指针归还，返回后调用方才能销毁旧回调。
+    std::lock_guard<std::mutex> control(playout_control_mutex_);
+    std::lock_guard<std::mutex> capture(capture_call_mutex_);
+    std::lock_guard<std::mutex> playout(playout_call_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     audio_callback_ = audio_callback;
     return 0;
@@ -45,7 +50,9 @@ class RtcExternalAudioDeviceModule
   }
 
   int32_t Terminate() override {
-    StopPlayout();
+    std::lock_guard<std::mutex> control(playout_control_mutex_);
+    StopPlayoutLocked();
+    std::lock_guard<std::mutex> capture(capture_call_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     recording_ = false;
     recording_initialized_ = false;
@@ -105,6 +112,11 @@ class RtcExternalAudioDeviceModule
 
   int32_t StopPlayout() override {
     std::lock_guard<std::mutex> control_lock(playout_control_mutex_);
+    return StopPlayoutLocked();
+  }
+
+ private:
+  int32_t StopPlayoutLocked() {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       playing_ = false;
@@ -116,6 +128,7 @@ class RtcExternalAudioDeviceModule
     return 0;
   }
 
+ public:
   bool Playing() const override {
     std::lock_guard<std::mutex> lock(mutex_);
     return playing_;
@@ -153,6 +166,7 @@ class RtcExternalAudioDeviceModule
   }
 
   int32_t StopRecording() override {
+    std::lock_guard<std::mutex> capture(capture_call_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     recording_ = false;
     return 0;
@@ -164,20 +178,22 @@ class RtcExternalAudioDeviceModule
   }
 
   bool PushRecordedData(const vts_rtc::PCMData& pcm_data) {
-    if (pcm_data.buffer == nullptr || pcm_data.bits_per_sample != 16 ||
-        !IsSupportedSampleRate(pcm_data.sample_rate) ||
-        pcm_data.number_of_channels == 0 ||
-        pcm_data.number_of_channels > 2 ||
-        pcm_data.number_of_frames != pcm_data.sample_rate / 100 ||
+    if (pcm_data.buffer == nullptr ||
+        !rtc_audio::IsSupportedPcmFormat(
+            pcm_data.sample_rate, pcm_data.number_of_channels,
+            pcm_data.number_of_frames, pcm_data.bits_per_sample) ||
         pcm_data.sz_buffer != pcm_data.number_of_frames *
                                   pcm_data.number_of_channels *
                                   sizeof(int16_t)) {
       return false;
     }
 
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (!initialized_ || !recording_ || audio_callback_ == nullptr) {
-      return false;
+    std::lock_guard<std::mutex> capture(capture_call_mutex_);
+    webrtc::AudioTransport* callback;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!initialized_ || !recording_ || !audio_callback_) return false;
+      callback = audio_callback_;
     }
 
     uint32_t new_mic_level = 0;
@@ -191,7 +207,7 @@ class RtcExternalAudioDeviceModule
             pcm_data.number_of_frames, &processed_capture)) {
       capture_data = processed_capture.data();
     }
-    return audio_callback_->RecordedDataIsAvailable(
+    return callback->RecordedDataIsAvailable(
                capture_data, pcm_data.number_of_frames,
                bytes_per_frame, pcm_data.number_of_channels,
                static_cast<uint32_t>(pcm_data.sample_rate), 0, 0, 0, false,
@@ -215,7 +231,10 @@ class RtcExternalAudioDeviceModule
     return echo_canceller_.echo_cancellation_enabled();
   }
 
-  bool AudioProcessingEnabled() const { return echo_canceller_.enabled(); }
+  bool AudioProcessingReady() const { return echo_canceller_.enabled(); }
+  bool AudioProcessingEnabled() const {
+    return echo_canceller_.status() == RtcAudioEchoCanceller::Status::Active;
+  }
 
  private:
   void PlayoutLoop() {
@@ -226,16 +245,19 @@ class RtcExternalAudioDeviceModule
 
     while (true) {
       {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!playing_) {
-          break;
+        std::lock_guard<std::mutex> playout(playout_call_mutex_);
+        webrtc::AudioTransport* callback;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (!playing_) break;
+          callback = audio_callback_;
         }
 
         size_t samples_out = 0;
         int64_t elapsed_time_ms = -1;
         int64_t ntp_time_ms = -1;
-        if (audio_callback_ != nullptr) {
-          audio_callback_->NeedMorePlayData(
+        if (callback != nullptr) {
+          callback->NeedMorePlayData(
               samples_per_channel, sizeof(int16_t) * kPlayoutChannels,
               kPlayoutChannels,
               kPlayoutSampleRate, samples.data(), samples_out,
@@ -250,13 +272,9 @@ class RtcExternalAudioDeviceModule
     }
   }
 
-  static bool IsSupportedSampleRate(size_t sample_rate) {
-    return sample_rate == 8000 || sample_rate == 16000 ||
-           sample_rate == 32000 || sample_rate == 44100 ||
-           sample_rate == 48000;
-  }
-
   mutable std::mutex mutex_;
+  // 两个方向各自串行，状态锁只用于快照。停播先 join，停录等待采集返回。
+  std::mutex capture_call_mutex_, playout_call_mutex_;
   std::mutex playout_control_mutex_;
   std::condition_variable playout_condition_;
   std::thread playout_thread_;
