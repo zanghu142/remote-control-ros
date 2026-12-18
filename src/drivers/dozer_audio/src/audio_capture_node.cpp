@@ -19,7 +19,8 @@ AudioCaptureNode::AudioCaptureNode(const rclcpp::NodeOptions& options)
   frame_id_ = declare_parameter<std::string>("frame_id", "microphone");
   const auto topic = declare_parameter<std::string>("topic", "/audio/capture");
   publisher_ = create_publisher<dozer_msgs::msg::AudioFrame>(
-      topic, rclcpp::SensorDataQoS().keep_last(2));
+      // 与订阅端一致，允许一次设备回调连续发布多个 10 ms 帧。
+      topic, rclcpp::SensorDataQoS().keep_last(10));
   std::string error;
   if (!capture_.Start(capture_options, [this](const rtc_audio::AudioFrameView& frame) {
         if (!rclcpp::ok(get_node_base_interface()->get_context())) { return; }

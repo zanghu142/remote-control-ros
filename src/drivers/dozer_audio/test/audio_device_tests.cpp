@@ -91,8 +91,9 @@ void TestDummyCaptureHandlesOversizedDeviceBlocks() {
   std::string error;
   Check(capture.Start(
             options,
-            [&](const rtc_audio::AudioFrameView&) {
+            [&](const rtc_audio::AudioFrameView& frame) {
               std::lock_guard<std::mutex> lock(mutex);
+              Check(frame.number_of_frames == 480, "10 ms capture packet");
               ++received_frames;
               condition.notify_all();
             },
@@ -104,6 +105,16 @@ void TestDummyCaptureHandlesOversizedDeviceBlocks() {
     Check(condition.wait_for(lock, std::chrono::seconds(2),
                              [&]() { return received_frames > 0; }),
           "capture frame from oversized device block");
+    // 每个 40 ms 设备块应产出四帧。为调度抖动留出余量，旧实现只能达到约 50 Hz。
+    const auto start = std::chrono::steady_clock::now();
+    const size_t initial = received_frames;
+    const bool continuous = condition.wait_for(
+        lock, std::chrono::milliseconds(750),
+        [&]() { return received_frames >= initial + 48; });
+    std::cout << "40 ms capture blocks: " << received_frames - initial
+              << " packets in " << std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - start).count() << " ms\n";
+    Check(continuous, "preserve capture packets from large device blocks");
   }
   capture.Stop();
 }

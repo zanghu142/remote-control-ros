@@ -57,13 +57,19 @@ ros2 run dozer_audio audio_capture_node --ros-args --params-file src/system/doze
 ```
 
 The default output is `/audio/capture` (`dozer_msgs/msg/AudioFrame`), using
-SensorData QoS with KeepLast(2). Each frame contains 10 ms of interleaved signed
+SensorData QoS with KeepLast(10). Each frame contains 10 ms of interleaved signed
 16-bit PCM in native byte order (little-endian on the deployed Jetson). Supported
 sample rates are 8000, 16000, 32000 and 48000 Hz, with one or two channels.
 Defaults are 48000 Hz and mono. `frame_count` is the number of samples per
 channel; payload size is `frame_count * channels * 2` bytes. The header timestamp
 is the ROS time when the completed frame is published, not a hardware timestamp.
 Frame payloads are copied before the capture callback returns.
+
+Capture drains available samples immediately. The backlog limit accounts for
+one SDL device period rounded up to whole packets plus one spare packet, capped
+at 100 ms (60 ms if the device period is unknown). A 40 ms device block yields
+four packets. Check the long-term rate with `ros2 topic hz /audio/capture`
+on Jetson. Expect around 100 Hz even when several packets arrive together.
 
 The edge application uses `audio.input_topic` instead of opening a recording
 device. Audio output remains an in-process playback library, not a ROS node.

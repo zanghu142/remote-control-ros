@@ -5,6 +5,7 @@
 #include <rtc_base/ref_counted_object.h>
 
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
@@ -248,6 +249,44 @@ void TestProcessing() {
   Check(before > 0 && after < before * 0.5, "synthetic echo suppression");
 }
 
+void TestMixedRateEchoAndDoubleTalk() {
+  vts_rtc::AudioProcessingConfig config;
+  config.aec_enabled = true;
+  RtcAudioEchoCanceller apm(config);
+  std::mt19937 rng(82);
+  std::vector<int16_t> render(160), capture(480), output;
+  std::vector<std::vector<int16_t>> delay(8, capture);
+  double echo_input = 0, echo_output = 0, local_input = 0, mixed_output = 0;
+  // 模拟 16 kHz 解码、48 kHz 采集。先只播放远端，再加入独立的近端信号。
+  for (size_t i = 0; i < 1000; ++i) {
+    for (auto& sample : render) sample = static_cast<int>(rng() % 16001) - 8000;
+    Check(apm.ProcessRenderFrame(render.data(), 16000, 1, 160, 20),
+          "mixed-rate render reference");
+    auto& echo = delay[i % delay.size()];
+    for (size_t j = 0; j < capture.size(); ++j) {
+      const double phase = (i * 480 + j) * (6.283185307 * 187 / 48000);
+      const int local = i < 800 ? 0 : static_cast<int>(
+          (0.65 + 0.35 * std::sin(phase / 50)) *
+          (10000 * std::sin(phase) + 5000 * std::sin(3 * phase) +
+           3500 * std::sin(5 * phase)));
+      capture[j] = echo[j] + local;
+      if (i >= 600 && i < 800) echo_input += echo[j] * echo[j];
+      if (i >= 900) local_input += local * local;
+      echo[j] = render[j / 3] / 2;
+    }
+    Check(apm.ProcessCaptureFrame(capture.data(), 48000, 1, 480, &output) &&
+          output.size() == capture.size(), "mixed-rate capture");
+    for (auto sample : output) {
+      if (i >= 600 && i < 800) echo_output += sample * sample;
+      if (i >= 900) mixed_output += sample * sample;
+    }
+  }
+  std::cout << "Mixed-rate echo energy ratio: " << echo_output / echo_input
+            << ", double-talk output/local: " << mixed_output / local_input << std::endl;
+  Check(echo_output < 0.5 * echo_input, "mixed-rate echo suppression");
+  Check(mixed_output > 0.25 * local_input, "preserve audio during double-talk");
+}
+
 void TestAudioNetworkConfig() {
   using nlohmann::json;
   vts_rtc::AudioNetworkConfig config;
@@ -380,6 +419,7 @@ void TestRejectInvalidPcm() {
 int main() {
   TestAudioStats();
   TestProcessing();
+  TestMixedRateEchoAndDoubleTalk();
   TestAudioNetworkConfig();
   TestRecordingAndPlayout();
   TestConcurrentCallbacks();

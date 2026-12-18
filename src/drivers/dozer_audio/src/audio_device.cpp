@@ -14,7 +14,8 @@
 namespace rtc_audio {
 namespace {
 
-constexpr size_t kMaxCaptureQueuedMs = 20;
+// 设备可能一次提交多个 10 ms 帧，保留完整设备块和一帧调度余量。
+constexpr size_t kMaxCaptureQueuedMs = 100;
 // 60 ms 兼顾对讲延迟和短时抖动容忍度。
 constexpr size_t kMaxPlaybackQueuedMs = 60;
 constexpr size_t kHardPlaybackQueuedMs = 300;
@@ -107,6 +108,19 @@ bool ResolveConfiguredDevice(bool capture,
   }
   *sdl_device_id = static_cast<SDL_AudioDeviceID>(resolved_id);
   return true;
+}
+
+size_t CaptureQueuePackets(SDL_AudioStream* stream) {
+  SDL_AudioSpec spec{};
+  int frames = 0;
+  const auto device = SDL_GetAudioStreamDevice(stream);
+  if (!device || !SDL_GetAudioDeviceFormat(device, &spec, &frames) ||
+      spec.freq <= 0 || frames <= 0) {
+    return 6;  // 无法获取设备周期时允许 60 ms 短时积压。
+  }
+  const size_t period = static_cast<size_t>(spec.freq) * kPcmFrameMs;
+  const size_t packets = (static_cast<size_t>(frames) * 1000 + period - 1) / period;
+  return std::min(packets + 1, kMaxCaptureQueuedMs / kPcmFrameMs);
 }
 
 bool DiscardAudioStreamData(SDL_AudioStream* stream,
@@ -280,9 +294,7 @@ class AudioCapture::Impl {
     pending.reserve(packet_bytes * 4);
     std::vector<char> read_buffer(packet_bytes * 4);
     size_t consumed = 0;
-    const size_t max_buffered_packets = std::max<size_t>(
-        1, kMaxCaptureQueuedMs /
-               static_cast<size_t>(options_.frame_duration_ms));
+    const size_t max_buffered_packets = CaptureQueuePackets(stream_);
     const size_t max_buffered_bytes =
         packet_bytes * max_buffered_packets;
 

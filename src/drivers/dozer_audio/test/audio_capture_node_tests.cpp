@@ -21,7 +21,7 @@ void CheckCapture(int sample_rate, int channels) {
   auto listener = std::make_shared<rclcpp::Node>("audio_capture_test_listener");
   dozer_msgs::msg::AudioFrame::ConstSharedPtr received;
   auto subscription = listener->create_subscription<dozer_msgs::msg::AudioFrame>(
-      "/audio_node_test/capture", rclcpp::SensorDataQoS().keep_last(2),
+      "/audio_node_test/capture", rclcpp::SensorDataQoS().keep_last(10),
       [&](dozer_msgs::msg::AudioFrame::ConstSharedPtr message) { received = message; });
   rclcpp::executors::SingleThreadedExecutor executor;
   executor.add_node(capture);

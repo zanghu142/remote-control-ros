@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <mutex>
 #include <sstream>
 
@@ -71,12 +72,44 @@ class RtcAudioEchoCanceller::Impl {
   }
 
   using Clock = std::chrono::steady_clock;
+  // 同一时间窗内比较播放参考、麦克风和实际送编码的电平，不保留音频内容。
+  struct Level {
+    size_t packets = 0;
+    size_t samples = 0;
+    double energy = 0;
+
+    void Add(const int16_t* data, size_t count) {
+      ++packets;
+      samples += count;
+      for (size_t i = 0; i < count; ++i) {
+        energy += static_cast<double>(data[i]) * data[i];
+      }
+    }
+
+    int Dbfs() const {
+      if (energy == 0) return -100;
+      return static_cast<int>(std::lround(10 * std::log10(
+          energy / samples / (32768.0 * 32768.0))));
+    }
+  };
+  Level mic_, reference_, sent_;
   struct StreamState {
     bool unsupported = false;
     Clock::time_point success{};
   };
   StreamState capture_, render_;
   Clock::time_point last_format_warning_{};
+  Clock::time_point last_processing_warning_{};
+
+  void WarnProcessingFailure(const char* direction, int result, size_t rate,
+                             size_t channels) {
+    const auto now = Clock::now();
+    if (now - last_processing_warning_ >= std::chrono::seconds(1)) {
+      last_processing_warning_ = now;
+      LOG_WARN("APM %s failed: code=%d rate=%zu channels=%zu",
+               direction, result, rate, channels);
+    }
+  }
 
   bool CheckFormat(StreamState& state, size_t rate, size_t channels, size_t frames) {
     state.success = {};
@@ -96,7 +129,7 @@ class RtcAudioEchoCanceller::Impl {
   bool initialized_ = false;
   bool enabled_ = false;
   bool diagnostics_enabled_ = false;
-  std::chrono::steady_clock::time_point last_diagnostics_time_{};
+  Clock::time_point last_diagnostics_time_ = Clock::now();
   std::chrono::steady_clock::time_point last_delay_warning_{};
   int last_stream_delay_ms_ = options_.stream_delay_base_ms;
   std::vector<int16_t> render_output_;
@@ -119,6 +152,10 @@ bool RtcAudioEchoCanceller::SetEnabled(bool enabled) {
   impl_->enabled_ = enabled && impl_->initialized_ && HasAnyProcessing(impl_->options_);
   impl_->capture_ = {};
   impl_->render_ = {};
+  impl_->mic_ = {};
+  impl_->reference_ = {};
+  impl_->sent_ = {};
+  impl_->last_diagnostics_time_ = Impl::Clock::now();
   return !enabled || impl_->enabled_;
 }
 
@@ -165,8 +202,13 @@ bool RtcAudioEchoCanceller::ProcessRenderFrame(const void* pcm,
   const int result = impl_->apm_->ProcessReverseStream(
       static_cast<const int16_t*>(pcm), stream, stream,
       impl_->render_output_.data());
-  if (result == 0) impl_->render_.success = Impl::Clock::now();
-  return result == 0;
+  if (result != 0) {
+    impl_->WarnProcessingFailure("render", result, sample_rate, channels);
+    return false;
+  }
+  impl_->render_.success = Impl::Clock::now();
+  impl_->reference_.Add(static_cast<const int16_t*>(pcm), frames * channels);
+  return true;
 }
 
 bool RtcAudioEchoCanceller::ProcessCaptureFrame(
@@ -202,17 +244,36 @@ bool RtcAudioEchoCanceller::ProcessCaptureFrame(
                stream_delay_ms, impl_->last_stream_delay_ms_, retry);
     }
   }
-  if (impl_->apm_->ProcessStream(pcm, stream, stream, processed->data()) != 0) {
+  const int result = impl_->apm_->ProcessStream(pcm, stream, stream, processed->data());
+  if (result != 0) {
+    impl_->WarnProcessingFailure("capture (PCM bypass)", result, sample_rate, channels);
     processed->clear();
     return false;
   }
   const auto now = std::chrono::steady_clock::now();
   impl_->capture_.success = now;
+  if (impl_->options_.aec_enabled) {
+    impl_->mic_.Add(pcm, sample_count);
+    impl_->sent_.Add(processed->data(), sample_count);
+  }
   if (impl_->diagnostics_enabled_ &&
       now - impl_->last_diagnostics_time_ >= std::chrono::seconds(1)) {
-    impl_->last_diagnostics_time_ = now;
     const auto stats = impl_->apm_->GetStatistics();
     std::ostringstream summary;
+    if (impl_->options_.aec_enabled) {
+      summary << " window_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(
+                     now - impl_->last_diagnostics_time_).count()
+              << " capture_frames=" << impl_->mic_.packets
+              << " render_frames=" << impl_->reference_.packets
+              << " render_dbfs=" << impl_->reference_.Dbfs()
+              << " mic_dbfs=" << impl_->mic_.Dbfs()
+              << " processed_dbfs=" << impl_->sent_.Dbfs()
+              << " delay_hint_ms=" << impl_->last_stream_delay_ms_;
+      impl_->mic_ = {};
+      impl_->reference_ = {};
+      impl_->sent_ = {};
+    }
+    impl_->last_diagnostics_time_ = now;
     const auto append = [&summary](const char* name, const auto& value) {
       if (value.has_value()) summary << " " << name << "=" << *value;
     };
