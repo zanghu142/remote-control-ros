@@ -54,6 +54,13 @@ class RtcAudioEchoCanceller::Impl {
     config.level_estimation.enabled = options_.level_estimation_enabled;
     webrtc::EchoCanceller3Config aec3_config;
     aec3_config.echo_removal_control.has_clock_drift = true;
+    // 工程车辆扬声器到麦克风的声学路径通常较长，扩大默认滤波器
+    // 尾部以覆盖多径反射。每项长度仍受 10 ms AEC3 block 和 CPU 预算限制。
+    aec3_config.filter.refined.length_blocks = 32;
+    aec3_config.filter.coarse.length_blocks = 32;
+    aec3_config.filter.refined_initial.length_blocks = 32;
+    aec3_config.filter.coarse_initial.length_blocks = 32;
+    aec3_config.suppressor.nearend_average_blocks = 2;
 
     webrtc::AudioProcessingBuilder builder;
     apm_ = rtc::scoped_refptr<webrtc::AudioProcessing>(

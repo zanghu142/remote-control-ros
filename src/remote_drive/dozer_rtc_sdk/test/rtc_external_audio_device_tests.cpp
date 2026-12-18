@@ -39,6 +39,9 @@ class FakeAudioTransport : public webrtc::AudioTransport {
                                   uint32_t current_mic_level,
                                   bool key_pressed,
                                   uint32_t& new_mic_level) override {
+    if (on_recorded) {
+      on_recorded(static_cast<const int16_t*>(audio_samples), sample_count);
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     ++recorded_calls_;
     recorded_sample_count_ = sample_count;
@@ -98,6 +101,7 @@ class FakeAudioTransport : public webrtc::AudioTransport {
   }
 
   std::function<void()> on_playout;
+  std::function<void(const int16_t*, size_t)> on_recorded;
 
   bool WaitForPlayoutCalls(size_t expected_calls) {
     std::unique_lock<std::mutex> lock(mutex_);
@@ -284,7 +288,73 @@ void TestMixedRateEchoAndDoubleTalk() {
   std::cout << "Mixed-rate echo energy ratio: " << echo_output / echo_input
             << ", double-talk output/local: " << mixed_output / local_input << std::endl;
   Check(echo_output < 0.5 * echo_input, "mixed-rate echo suppression");
-  Check(mixed_output > 0.25 * local_input, "preserve audio during double-talk");
+  Check(mixed_output > 0.50 * local_input, "preserve audio during double-talk");
+}
+
+void TestFullDuplexAudioTransport() {
+  // 与车端配置一致，覆盖 AEC、降噪和自动增益同时工作的情况。
+  vts_rtc::AudioProcessingConfig config;
+  config.aec_enabled = config.high_pass_filter_enabled = true;
+  config.voice_detection_enabled = config.noise_suppression_enabled = true;
+  config.noise_suppression_level = 2;
+  config.agc1_enabled = true;
+  config.agc1_target_level_dbfs = config.agc1_compression_gain_db = 6;
+  config.residual_echo_detector_enabled = config.level_estimation_enabled = true;
+  FakeAudioTransport transport;
+  rtc::scoped_refptr<RtcExternalAudioDeviceModule> module =
+      new rtc::RefCountedObject<RtcExternalAudioDeviceModule>(config);
+  Check(module->Init() == 0 && module->RegisterAudioCallback(&transport) == 0 &&
+        module->InitRecording() == 0 && module->StartRecording() == 0,
+        "initialize full-duplex recording");
+
+  // 远端持续播放，近端两次插话。直接检查送入 AudioTransport 的信号，
+  // 用正交投影识别近端基频，避免把残留回声或底噪当成插话成功。
+  constexpr double kPhaseStep = 6.283185307179586 * 300 / 48000;
+  std::mt19937 rng(241);
+  std::vector<int16_t> render(480), mic(480);
+  std::vector<std::vector<int16_t>> delay(8, mic);
+  double echo_energy = 0, output_energy = 0;
+  size_t detected[2] = {};
+  for (size_t i = 0; i < 1000; ++i) {
+    for (auto& sample : render) sample = static_cast<int>(rng() % 16001) - 8000;
+    Check(module->ProcessRenderFrame(render.data(), 48000, 1, 480, 20),
+          "continuous playback reference");
+    const bool talking = (i >= 600 && i < 700) || (i >= 800 && i < 900);
+    const bool echo_only = (i >= 500 && i < 600) || i >= 950;
+    auto& echo = delay[i % delay.size()];
+    for (size_t j = 0; j < mic.size(); ++j) {
+      const double phase = kPhaseStep * (i * mic.size() + j);
+      const int local = talking ? static_cast<int>(
+          (0.7 + 0.3 * std::sin(phase / 75)) *
+          (8000 * std::sin(phase) + 3000 * std::sin(2 * phase))) : 0;
+      mic[j] = local + echo[j];
+      if (echo_only) echo_energy += echo[j] * echo[j];
+      echo[j] = render[j] / 2;
+    }
+    transport.on_recorded = [&, i, talking, echo_only](const int16_t* data, size_t count) {
+      Check(data && count == mic.size(), "full-duplex PCM format");
+      double sin_sum = 0, cos_sum = 0;
+      for (size_t j = 0; j < count; ++j) {
+        if (echo_only) output_energy += data[j] * data[j];
+        if (talking) {
+          sin_sum += data[j] * std::sin(kPhaseStep * j);
+          cos_sum += data[j] * std::cos(kPhaseStep * j);
+        }
+      }
+      if (talking && 2 * std::hypot(sin_sum, cos_sum) / count > 800) {
+        ++detected[i >= 800 ? 1 : 0];
+      }
+    };
+    Check(module->PushRecordedData(MakePcmData(&mic)) &&
+          transport.recorded_calls() == i + 1, "send every frame during playback");
+  }
+  std::cout << "Full duplex: near-end frames " << detected[0] << "/100, "
+            << detected[1] << "/100, echo energy ratio "
+            << output_energy / echo_energy << std::endl;
+  Check(detected[0] >= 90 && detected[1] >= 90, "preserve both interruptions");
+  Check(echo_energy > 0 && output_energy < 0.5 * echo_energy, "suppress far-end echo");
+  Check(module->Terminate() == 0, "terminate full-duplex recording");
+  transport.on_recorded = nullptr;
 }
 
 void TestAudioNetworkConfig() {
@@ -420,6 +490,7 @@ int main() {
   TestAudioStats();
   TestProcessing();
   TestMixedRateEchoAndDoubleTalk();
+  TestFullDuplexAudioTransport();
   TestAudioNetworkConfig();
   TestRecordingAndPlayout();
   TestConcurrentCallbacks();
