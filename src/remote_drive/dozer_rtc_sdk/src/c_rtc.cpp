@@ -3,8 +3,39 @@
 #include <iostream>
 #include <limits>
 #include <atomic>
+#include <cstdlib>
+#include "system_wrappers/include/field_trial.h"
 
 #define CHECK_RTCAGENT_INITED if (!rtc_agent) { return RtcErrorCode::AgentNotInited; }
+
+namespace {
+// FlexFEC 由 libwebrtc 的 field trial 开关控制（默认都关）：
+//   WebRTC-FlexFEC-03-Advertised —— 在 SDP 里广告 flexfec-03 codec
+//   WebRTC-FlexFEC-03            —— 协商后真正用 FlexFEC 发包
+// 这个版本的 field_trial 名字有前缀歧义（WebRTC-FlexFEC-03 是
+// WebRTC-FlexFEC-03-Advertised 的前缀）：同一个串里两个都写时只有一个生效。
+// 因此按角色各开一个：Windows console（SDP offerer）开 Advertised，
+// Linux edge（发送方）开 WebRTC-FlexFEC-03。
+// 可用环境变量 DOZER_RTC_FIELD_TRIALS 显式覆盖。
+void InitFlexfecFieldTrials() {
+	static bool inited = false;
+	if (inited) return;
+	inited = true;
+	const char* env = std::getenv("DOZER_RTC_FIELD_TRIALS");
+	if (env && *env) {
+		webrtc::field_trial::InitFieldTrialsFromString(env);
+		std::cerr << "[rtc_sdk] field_trial(env): " << env << std::endl;
+		return;
+	}
+#if defined(_WIN32)
+	const char* trials = "WebRTC-FlexFEC-03-Advertised/Enabled/";
+#else
+	const char* trials = "WebRTC-FlexFEC-03/Enabled/";
+#endif
+	webrtc::field_trial::InitFieldTrialsFromString(trials);
+	std::cerr << "[rtc_sdk] field_trial: " << trials << std::endl;
+}
+}  // namespace
 
 std::shared_ptr<vts_rtc::RtcAgent> rtc_agent = nullptr;
 static RtcInitParams gst_params;
@@ -181,6 +212,7 @@ RtcErrorCode RtcInitAgent(const char* config_filepath,
 
 RtcErrorCode RtcInitAgentV2(RtcInitParams& st_params) {
 	RtcDestoryAgent();
+	InitFlexfecFieldTrials();
 
 	gst_params.config_filepath = st_params.config_filepath;
 	gst_params.room_handler = st_params.room_handler;
