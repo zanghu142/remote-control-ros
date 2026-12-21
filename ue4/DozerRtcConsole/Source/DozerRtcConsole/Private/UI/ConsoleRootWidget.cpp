@@ -145,6 +145,7 @@ namespace
 // ---------------------------------------------------------------------------
 TSharedRef<SWidget> UConsoleRootWidget::RebuildWidget()
 {
+	bIsFocusable = true;
 	if (!bTreeBuilt)
 	{
 		bTreeBuilt = true;
@@ -638,7 +639,8 @@ void UConsoleRootWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTi
 
 	if (bFullscreenMonitor)
 	{
-		StartFullscreenMonitor(-1); // 保持全屏卡片与当前选择同步
+		// 全屏中：刷新“当前全屏的那一路”（而不是跟随选中项，否则点别路全屏会被拉回选中项）
+		StartFullscreenMonitor(FullscreenSlotIndex);
 		return;
 	}
 
@@ -1010,6 +1012,7 @@ void UConsoleRootWidget::StartFullscreenMonitor(int32 SlotIndex)
 		return;
 	}
 
+	FullscreenSlotIndex = Index;
 	bFullscreenMonitor = true;
 	if (FullscreenOverlay)
 	{
@@ -1022,6 +1025,7 @@ void UConsoleRootWidget::StartFullscreenMonitor(int32 SlotIndex)
 void UConsoleRootWidget::StopFullscreenMonitor()
 {
 	bFullscreenMonitor = false;
+	FullscreenSlotIndex = INDEX_NONE;
 	if (FullscreenOverlay)
 	{
 		FullscreenOverlay->SetVisibility(ESlateVisibility::Collapsed);
@@ -1043,6 +1047,7 @@ void UConsoleRootWidget::SwitchPage(int32 NewPage)
 		C->EndTakeover(true);
 	}
 	bFullscreenMonitor = false;
+	FullscreenSlotIndex = INDEX_NONE;
 	if (FullscreenOverlay)
 	{
 		FullscreenOverlay->SetVisibility(ESlateVisibility::Collapsed);
@@ -1077,13 +1082,16 @@ void UConsoleRootWidget::HandleCardAction(int32 SlotIndex, bool bFullscreen)
 	}
 	if (bFullscreen)
 	{
-		if (bFullscreenMonitor)
+		// 点击某一路卡片的“全屏”：先把选择切到该路，再全屏该路。
+		if (bFullscreenMonitor && FullscreenSlotIndex == SlotIndex)
 		{
 			StopFullscreenMonitor();
 		}
 		else
 		{
+			C->SelectSlotForFullscreen(SlotIndex);
 			StartFullscreenMonitor(SlotIndex);
+			C->AppendLog(FString::Printf(TEXT("全屏监看：第 %d 路画面"), SlotIndex + 1));
 		}
 		return;
 	}

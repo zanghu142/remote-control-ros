@@ -581,10 +581,40 @@ void URtcConsoleSubsystem::SelectSlot(int32 SlotIndex)
 	ViewedSession = NextView;
 }
 
+void URtcConsoleSubsystem::SelectSlotForFullscreen(int32 SlotIndex)
+{
+	const TArray<FConsoleSlotView> Slots = BuildSlotViews();
+	if (!Slots.IsValidIndex(SlotIndex) || Slots[SlotIndex].SessionId == 0)
+	{
+		return;
+	}
+	if (ViewedSession == Slots[SlotIndex].SessionId)
+	{
+		return; // 已经是该路，避免 SelectSlot 再次点击把选择取消掉
+	}
+	SelectSlot(SlotIndex);
+	AppendLog(FString::Printf(TEXT("全屏选中第 %d 路画面（session=%d）"), SlotIndex + 1, Slots[SlotIndex].SessionId));
+}
+
 void URtcConsoleSubsystem::ToggleViewMode()
 {
+	// 未选择设备时自动选第一个在线画面，让 S 键无需先点卡片也能切换双目/环视。
 	if (ViewedSession == 0)
 	{
+		const TArray<FConsoleSlotView> Slots = BuildSlotViews();
+		for (const FConsoleSlotView& Slot : Slots)
+		{
+			if (Slot.SessionId != 0)
+			{
+				ViewedSession = Slot.SessionId;
+				AppendLog(FString::Printf(TEXT("未选择设备，视角切换自动选中 session=%d"), ViewedSession));
+				break;
+			}
+		}
+	}
+	if (ViewedSession == 0)
+	{
+		AppendLog(TEXT("无法切换视角：当前没有可用的在线画面"));
 		return;
 	}
 	const EViewMode Mode = GetViewMode(ViewedSession);

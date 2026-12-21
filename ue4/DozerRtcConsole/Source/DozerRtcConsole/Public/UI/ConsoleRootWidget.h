@@ -1,4 +1,4 @@
-﻿// Copyright (c) 2026.
+// Copyright (c) 2026.
 // 控制台主界面（UMG）：页头 + 四页（驾驶监看 / 连接与设备 / 诊断 / 设置）。
 //
 // 设计约定：
@@ -120,6 +120,7 @@ private:
 	int32 CurrentPage = 0;
 	bool bTreeBuilt = false;
 	bool bFullscreenMonitor = false;
+	int32 FullscreenSlotIndex = INDEX_NONE;
 	bool bShowVideoDebug = false;
 	float LayoutTimer = 0.0f;
 	bool bLayoutLogged = false;
