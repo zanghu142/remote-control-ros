@@ -14,8 +14,8 @@
 namespace rtc_audio {
 namespace {
 
-constexpr size_t kMaxCaptureQueuedMs = 20;
-constexpr size_t kMaxPlaybackQueuedMs = 30;
+constexpr size_t kMaxCaptureQueuedMs = 60;
+constexpr size_t kMaxPlaybackQueuedMs = 200;
 
 bool InitializeAudioSubsystem(std::string* error_message) {
   if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -449,7 +449,13 @@ class AudioPlayback::Impl {
     if (queued > 0 &&
         static_cast<size_t>(queued) + frame.data_size > max_queued_bytes) {
       // 播放侧优先保留最新语音，避免声卡时钟漂移累积成长延迟。
-      SDL_ClearAudioStream(stream_);
+      // 只丢弃最旧的多余字节（SDL_ClearAudioStream 会整段清空导致断音）。
+      const size_t excess = static_cast<size_t>(queued) + frame.data_size -
+                            max_queued_bytes;
+      std::vector<char> scratch(std::min<size_t>(excess, 4096));
+      if (!DiscardAudioStreamData(stream_, excess, &scratch)) {
+        SDL_ClearAudioStream(stream_);
+      }
     }
     return SDL_PutAudioStreamData(stream_, frame.data,
                                   static_cast<int>(frame.data_size));
