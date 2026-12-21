@@ -603,8 +603,18 @@ bool RtcConnectionManager::AddAudioSource(
     return false;
   }
 
+  // WebRtcVoiceEngine::Init() 默认把 3A 全开：echo_cancellation / auto_gain_control /
+  // noise_suppression(kHigh) / highpass_filter / residual_echo_detector / typing_detection。
+  // 对讲/语音用会明显改变麦克风原始音色（发闷、抽吸、像被处理过），这里显式关掉。
+  cricket::AudioOptions audio_options;
+  audio_options.echo_cancellation = false;
+  audio_options.auto_gain_control = false;
+  audio_options.noise_suppression = false;
+  audio_options.highpass_filter = false;
+  audio_options.residual_echo_detector = false;
+  audio_options.typing_detection = false;
   rtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
-      peer_conn_factory_->CreateAudioSource(cricket::AudioOptions());
+      peer_conn_factory_->CreateAudioSource(audio_options);
   if (!audio_source) {
     return false;
   }
