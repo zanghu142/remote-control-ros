@@ -605,9 +605,11 @@ bool RtcConnectionManager::AddAudioSource(
 
   // WebRtcVoiceEngine::Init() 默认把 3A 全开：echo_cancellation / auto_gain_control /
   // noise_suppression(kHigh) / highpass_filter / residual_echo_detector / typing_detection。
-  // 对讲/语音用会明显改变麦克风原始音色（发闷、抽吸、像被处理过），这里显式关掉。
+  // 之前为了不改麦克风原始音色把它们全关了；但对方用"麦克风+扬声器一体机"时，
+  // 外放会被它自己的麦克风采回去形成声学回音。这里只把 echo_cancellation(AEC3) 开回来，
+  // 其余 3A（NS/AGC/HPF 等）保持关闭，避免音色变化。
   cricket::AudioOptions audio_options;
-  audio_options.echo_cancellation = false;
+  audio_options.echo_cancellation = true;
   audio_options.auto_gain_control = false;
   audio_options.noise_suppression = false;
   audio_options.highpass_filter = false;
