@@ -214,6 +214,37 @@ if [[ -n "$rtc_config" ]]; then
   printf 'Platform: %s, RTC config: %s\n' "$runtime_platform" "$rtc_config"
 fi
 
+# 感知相机名单默认跟随所选 RTC 配置里“有设备”的相机（--perception-cameras 显式给出则不动）。
+# 例：rk3588-gmsl 的 edge.cfg 只配 front_left/front_right 两路，默认六路会在
+# dozer.launch.py 报 "Shared-memory perception requires a direct device for front"。
+if [[ "$perception_argument" == false && -n "$rtc_config" ]]; then
+  perception_cameras="$(python3 - "$rtc_config" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+e = json.load(open(p)).get('edge', {})
+if 'config' in e:
+    q = e['config']
+    if not os.path.isabs(q):
+        q = os.path.join(os.path.dirname(p), q)
+    e = json.load(open(q))
+names = ['front_left', 'front_right', 'front', 'rear', 'left', 'right']
+dev = {'front_left': e.get('stereo_camera', {}).get('left_device', ''),
+       'front_right': e.get('stereo_camera', {}).get('right_device', '')}
+for n in names[2:]:
+    dev[n] = e.get('surround_camera', {}).get(n + '_device', '')
+print(','.join(n for n in names if str(dev.get(n, '')).strip()))
+PY
+)"
+  printf 'Perception cameras: %s (from edge config)\n' "$perception_cameras"
+  # 重新计算上面按旧值建的校验数组 / 关联数组
+  unset selected_perception_cameras
+  IFS=, read -r -a selected_perception_cameras <<< "$perception_cameras"
+  selected_camera_names=()
+  for camera_name in "${selected_perception_cameras[@]}"; do
+    selected_camera_names["$camera_name"]=true
+  done
+fi
+
 # 车端固定使用 ROS_DOMAIN_ID=42（见 README），避免与开发机/其它机器人串流。
 # 已有的环境变量优先，便于临时切域调试。
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
