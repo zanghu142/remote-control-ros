@@ -1355,22 +1355,6 @@ class RtcConsoleApp {
     if (settings_category_ == 0) {
       SettingsField("房间", [&] { SettingsText("##room", &settings_draft_.room_id); });
       ImGui::Checkbox("自动创建房间", &settings_draft_.auto_open_room);
-#if defined(_WIN32)
-      ImGui::Separator();
-      ImGui::Checkbox("启动时启用双目鱼眼矫正", &settings_draft_.stereo_fisheye_enabled);
-      SettingsField("双目鱼眼标定文件", [&] {
-        SettingsText("##fisheye_file", &settings_draft_.stereo_fisheye_calibration);
-      });
-      ImGui::Checkbox("启动时启用环视鱼眼矫正", &settings_draft_.surround_fisheye_enabled);
-      for (auto& entry : settings_draft_.surround_fisheye_calibrations) {
-        const std::string source = "surround_" + entry.first;
-        const std::string label = std::string(ui::SettingLabel(source)) + "标定文件";
-        SettingsField(label.c_str(), [&] {
-          SettingsText("##file", &entry.second);
-        });
-      }
-      ImGui::TextDisabled("原始／矫正切换：%s", ActionKeyLabel("toggle_fisheye"));
-#endif
     }
     if (settings_category_ == 1) {
       const char* labels[] = {"左上设备", "右上设备", "左下设备", "右下设备"};
