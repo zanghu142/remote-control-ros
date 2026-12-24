@@ -381,6 +381,14 @@ if [[ "$dry_run" == true ]]; then
   exit 0
 fi
 
+# RK3588/LPS3588：GMSL 相机上电后需要先初始化 max9296 解串器（掉电不保留，
+# 每次开机都要做）。该脚本同时把 max9296 subdev 的 mbus 格式设为 1920x1080。
+if [[ "$runtime_platform" == "rk3588" && "${DOZER_SKIP_GMSL_INIT:-0}" != "1" \
+      && -x "$workspace/config-rk3588/gmsl_init.sh" ]]; then
+  printf 'GMSL camera init: %s\n' "$workspace/config-rk3588/gmsl_init.sh"
+  "$workspace/config-rk3588/gmsl_init.sh" || printf 'GMSL camera init failed (see above); continuing\n' >&2
+fi
+
 ros_setup="$(resolve_ros_setup || true)"
 if [[ -z "$ros_setup" ]]; then
   printf 'No ROS 2 installation found (checked ROS_DISTRO and /opt/ros/*/setup.bash).\n' >&2
