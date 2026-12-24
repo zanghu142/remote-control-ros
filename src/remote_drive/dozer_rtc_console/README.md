@@ -94,7 +94,8 @@ SDK 回调提供临时 CPU 图像，因此客户端仍需一次帧数据复制�
 保持该眼比例，并暂停像素交错显示；返回双目后恢复原交错开关状态。
 交错模式中双击仍放大完整交错画面，可先按 `I` 切回并排以选择单眼。
 设置 → 快捷键中的“切换原始／鱼眼矫正画面”可修改 `F`；保存后重启生效。
-临时切换不会改写启动默认值，可在设置 → 常规中分别修改双目和环视的启动矫正开关及标定路径。
+临时切换不会改写启动默认值；启动时是否启用鱼眼矫正以及标定路径在 `console.cfg` 的
+`stereo_fisheye`、`surround_fisheye` 字段中配置，修改后重启生效。
 
 五份标定源文件统一放在 `src/system/dozer_bringup/config/`，与 `camera.yaml`、`extrinsics.yaml` 同级：
 `stereo_fisheye_extrinsics.yml`、`surround_front_fisheye.yml`、`surround_rear_fisheye.yml`、
@@ -108,7 +109,8 @@ SDK 回调提供临时 CPU 图像，因此客户端仍需一次帧数据复制�
 ```json
 "stereo_fisheye": {
   "enabled": true,
-  "calibration_file": "fisheye_calibration/stereo_fisheye_extrinsics.yml"
+  "calibration_file": "fisheye_calibration/stereo_fisheye_extrinsics.yml",
+  "strength": 1.0
 },
 "surround_fisheye": {
   "enabled": true,
@@ -117,6 +119,12 @@ SDK 回调提供临时 CPU 图像，因此客户端仍需一次帧数据复制�
     "rear": "fisheye_calibration/surround_rear_fisheye.yml",
     "left": "fisheye_calibration/surround_left_fisheye.yml",
     "right": "fisheye_calibration/surround_right_fisheye.yml"
+  },
+  "strengths": {
+    "front": 1.0,
+    "rear": 1.0,
+    "left": 1.0,
+    "right": 1.0
   }
 },
 "key_bindings": {
@@ -124,6 +132,17 @@ SDK 回调提供临时 CPU 图像，因此客户端仍需一次帧数据复制�
 }
 ```
 
+`stereo_fisheye.strength` 为双目鱼眼矫正强度；环视四路通过 `surround_fisheye.strengths` 的
+`front`、`rear`、`left`、`right` 分别设置（兼容旧的 `surround_fisheye.strength` 作为未单独配置相机的默认值）。
+取值均为 `0`～`1`，默认 `1.0`：所有大于 0 的强度都会执行去畸变并重新计算自动黑边裁剪，
+输出始终是无黑边的矩形矫正画面；`1.0` 为完全矫正，`0` 直接显示该路原始画面，
+中间值按比例减弱矫正映射并保留更多原画面边缘。检测框叠框使用同一映射同步变换。
+强度仅通过 `console.cfg` 调整，不在日志和界面中显示。
+启动日志会显示左右眼共用的中心裁剪比例（相对矫正画幅的宽高比例，如“共用中心95%”），
+视频悬浮提示只显示“鱼眼矫正／原始画面”和切换按键。以当前标定为例，`1.0` 时双目共用中心为 95%，环视各路中心保留约 98%～99%；
+下调强度后裁剪范围可能略微增大，`0` 为 100%（完整原始画面）；即便设为 `0.9` 仍保持矫正与自动黑边裁剪。
+更换 FOV 100／120 等大视场镜头后，若完全矫正裁剪后画面损失过多，可降低该值以保留更多画面：
+强度越低，保留的原画面比例越高，但画面畸变与双目极线偏差会相应增加。
 相对标定路径以 EXE 所在目录为基准，也支持绝对路径。
 标定加载或着色器初始化失败时记录原因并显示原始画面。
 单路标定加载失败时只让该路保持原始画面，其它相机仍可正常矫正。

@@ -35,12 +35,15 @@ struct AppConfig {
   bool auto_open_room = false;
   bool stereo_fisheye_enabled = false;
   std::string stereo_fisheye_calibration = "fisheye_calibration/stereo_fisheye_extrinsics.yml";
+  double stereo_fisheye_strength = 1.0;
   bool surround_fisheye_enabled = false;
   std::map<std::string, std::string> surround_fisheye_calibrations{
       {"front", "fisheye_calibration/surround_front_fisheye.yml"},
       {"rear", "fisheye_calibration/surround_rear_fisheye.yml"},
       {"left", "fisheye_calibration/surround_left_fisheye.yml"},
       {"right", "fisheye_calibration/surround_right_fisheye.yml"}};
+  std::map<std::string, double> surround_fisheye_strengths{
+      {"front", 1.0}, {"rear", 1.0}, {"left", 1.0}, {"right", 1.0}};
   std::array<std::string, 4> device_slots{{"car_1", "car_2", "car_3", "car_4"}};
   double steering_wheel_range_deg = 900.0;
   bool steering_servo_calibrated = false;

@@ -636,28 +636,37 @@ class RtcConsoleApp {
              (reference.size() > 1 && reference[1] == ':'));
         return absolute ? reference : JoinPath(ExecutableDir(), reference);
       };
+      const auto percent_text = [](double value) {
+        return std::to_string(static_cast<int>(std::lround(value * 100)));
+      };
       const auto& reference = config.stereo_fisheye_calibration;
+      stereo_fisheye_strength_ = config.stereo_fisheye_strength;
+      surround_fisheye_strengths_ = config.surround_fisheye_strengths;
       try {
         fisheye_calibration_ = std::make_unique<rtc_console::StereoFisheyeCalibration>(
-            rtc_console::LoadStereoFisheyeCalibration(calibration_path(reference)));
+            rtc_console::LoadStereoFisheyeCalibration(
+                calibration_path(reference), config.stereo_fisheye_strength));
         render_fisheye_ = config.stereo_fisheye_enabled;
         AppendLog(std::string("双目鱼眼标定已加载：") + reference);
         const auto& crop = fisheye_calibration_->valid_crop;
-        AppendLog("鱼眼黑边裁剪：左右眼共用中心 " +
-            std::to_string(static_cast<int>(std::lround((crop[2] - crop[0]) * 100))) +
+        AppendLog("双目鱼眼矫正：黑边裁剪共用中心 " + percent_text(crop[2] - crop[0]) +
             "% 画幅，保持宽高比");
       } catch (const std::exception& error) {
         AppendLog(std::string("双目鱼眼矫正不可用：") + error.what());
       }
       for (const auto& entry : config.surround_fisheye_calibrations) {
         try {
+          const auto strength = config.surround_fisheye_strengths.find(entry.first);
+          const double camera_strength =
+              strength == config.surround_fisheye_strengths.end() ? 1.0 : strength->second;
           auto calibration = std::make_unique<rtc_console::StereoFisheyeCalibration>(
-              rtc_console::LoadSingleFisheyeCalibration(calibration_path(entry.second)));
-          const auto& crop = calibration->valid_crop;
+              rtc_console::LoadSingleFisheyeCalibration(
+                  calibration_path(entry.second), camera_strength));
           AppendLog(std::string("环视鱼眼标定已加载：") + entry.first + "，文件=" +
               calibration_path(entry.second) + "，标定尺寸=" +
-              std::to_string(calibration->width) + "x" + std::to_string(calibration->height) + "，中心保留 " +
-              std::to_string(static_cast<int>(std::lround((crop[2] - crop[0]) * 100))) + "%");
+              std::to_string(calibration->width) + "x" + std::to_string(calibration->height) +
+              "，中心保留 " +
+              percent_text(calibration->valid_crop[2] - calibration->valid_crop[0]) + "%");
           surround_fisheye_calibrations_.emplace(entry.first, std::move(calibration));
         } catch (const std::exception& error) {
           AppendLog("环视 " + entry.first + " 鱼眼矫正不可用：" + error.what());
@@ -1449,8 +1458,22 @@ class RtcConsoleApp {
     if (ImGui::BeginPopup("SettingsMore")) {
       if (ImGui::MenuItem("恢复默认设置")) {
         const auto rtc_settings = settings_draft_.rtc_settings;
+        // The fisheye fields have no UI controls; keep them so restoring visible
+        // defaults does not silently disable calibration configured in console.cfg.
+        const bool stereo_fisheye_enabled = settings_draft_.stereo_fisheye_enabled;
+        const std::string stereo_fisheye_calibration = settings_draft_.stereo_fisheye_calibration;
+        const double stereo_fisheye_strength = settings_draft_.stereo_fisheye_strength;
+        const bool surround_fisheye_enabled = settings_draft_.surround_fisheye_enabled;
+        const auto surround_fisheye_calibrations = settings_draft_.surround_fisheye_calibrations;
+        const auto surround_fisheye_strengths = settings_draft_.surround_fisheye_strengths;
         settings_draft_ = rtc_console::AppConfig{};
         settings_draft_.rtc_settings = rtc_settings;
+        settings_draft_.stereo_fisheye_enabled = stereo_fisheye_enabled;
+        settings_draft_.stereo_fisheye_calibration = stereo_fisheye_calibration;
+        settings_draft_.stereo_fisheye_strength = stereo_fisheye_strength;
+        settings_draft_.surround_fisheye_enabled = surround_fisheye_enabled;
+        settings_draft_.surround_fisheye_calibrations = surround_fisheye_calibrations;
+        settings_draft_.surround_fisheye_strengths = surround_fisheye_strengths;
         settings_status_ = "已恢复默认设置，尚未保存。";
       }
       ImGui::EndPopup();
@@ -3766,6 +3789,16 @@ class RtcConsoleApp {
 #endif
   }
 
+  double SurroundFisheyeStrength(const std::string& camera) const {
+#if defined(_WIN32)
+    const auto found = surround_fisheye_strengths_.find(camera);
+    return found == surround_fisheye_strengths_.end() ? 0.0 : found->second;
+#else
+    (void)camera;
+    return 0.0;
+#endif
+  }
+
   bool FisheyeMatchesFrame(const rtc_console::StereoFisheyeCalibration* calibration,
                            const VideoFrameView& frame, int columns, int rows) const {
 #if defined(_WIN32)
@@ -3790,15 +3823,21 @@ class RtcConsoleApp {
 #if defined(_WIN32)
     if (!fisheye_renderer_.Error().empty() || frame.width == 0 || frame.height == 0) return false;
     if (frame.source_id == kExternalVideoSource)
-      return render_fisheye_ && FisheyeMatchesFrame(fisheye_calibration_.get(), frame, 2, 1);
+      return render_fisheye_ && stereo_fisheye_strength_ > 0.0 &&
+          FisheyeMatchesFrame(fisheye_calibration_.get(), frame, 2, 1);
     if (!render_surround_fisheye_) return false;
     if (frame.source_id == "surround_grid") {
       for (const auto& calibration : surround_fisheye_calibrations_)
-        if (FisheyeMatchesFrame(calibration.second.get(), frame, 2, 2)) return true;
+        if (SurroundFisheyeStrength(calibration.first) > 0.0 &&
+            FisheyeMatchesFrame(calibration.second.get(), frame, 2, 2)) return true;
       return false;
     }
-    return frame.source_id.find("surround_") == 0 &&
-        FisheyeMatchesFrame(SurroundFisheye(frame.source_id.substr(9)), frame, 1, 1);
+    if (frame.source_id.find("surround_") == 0) {
+      const std::string camera = frame.source_id.substr(9);
+      return SurroundFisheyeStrength(camera) > 0.0 &&
+          FisheyeMatchesFrame(SurroundFisheye(camera), frame, 1, 1);
+    }
+    return false;
 #else
     return false;
 #endif
@@ -3810,17 +3849,22 @@ class RtcConsoleApp {
                        int texture_width, int texture_height) {
     if (frame.source_id == kExternalVideoSource) {
       fisheye_renderer_.DrawImage(list, texture, min, max, uv_min, uv_max, fisheye_calibration_.get(),
-          texture_width / 2, texture_height, interleave);
+          texture_width / 2, texture_height, interleave, false, {{0, 0, 1, 1}},
+          static_cast<float>(stereo_fisheye_strength_));
       return true;
     }
     if (frame.source_id != "surround_grid") {
-      const auto* calibration = SurroundFisheye(frame.source_id.substr(9));
-      if (!calibration || !rtc_console::FisheyeResolutionMatches(*calibration, texture_width, texture_height)) {
+      const std::string camera = frame.source_id.substr(9);
+      const auto* calibration = SurroundFisheye(camera);
+      const double strength = SurroundFisheyeStrength(camera);
+      if (!calibration || strength <= 0.0 ||
+          !rtc_console::FisheyeResolutionMatches(*calibration, texture_width, texture_height)) {
         list->AddImage(texture, min, max, uv_min, uv_max);
         return false;
       }
       fisheye_renderer_.DrawImage(list, texture, min, max, uv_min, uv_max, calibration,
-          texture_width, texture_height, false, true);
+          texture_width, texture_height, false, true, {{0, 0, 1, 1}},
+          static_cast<float>(strength));
       return true;
     }
 
@@ -3837,15 +3881,18 @@ class RtcConsoleApp {
         return ImVec2(min.x + (uv.x - uv_min.x) / (uv_max.x - uv_min.x) * (max.x - min.x),
                       min.y + (uv.y - uv_min.y) / (uv_max.y - uv_min.y) * (max.y - min.y));
       };
-      const auto* calibration = SurroundFisheye(kSurroundCameraNames[index]);
-      if (!calibration || !rtc_console::FisheyeResolutionMatches(*calibration,
+      const std::string camera = kSurroundCameraNames[index];
+      const auto* calibration = SurroundFisheye(camera);
+      const double strength = SurroundFisheyeStrength(camera);
+      if (!calibration || strength <= 0.0 || !rtc_console::FisheyeResolutionMatches(*calibration,
           texture_width / 2, texture_height / 2)) {
         list->AddImage(texture, position(clipped_min), position(clipped_max), clipped_min, clipped_max);
         continue;
       }
       fisheye_renderer_.DrawImage(list, texture, position(clipped_min), position(clipped_max),
           clipped_min, clipped_max, calibration, texture_width / 2,
-          texture_height / 2, false, true, {{left, top, left + 0.5f, top + 0.5f}});
+          texture_height / 2, false, true, {{left, top, left + 0.5f, top + 0.5f}},
+          static_cast<float>(strength));
       corrected = true;
     }
     return corrected;
@@ -3855,10 +3902,12 @@ class RtcConsoleApp {
   bool RectifyDetectionRect(const VideoFrameView& frame, NormalizedRect* rect) const {
 #if defined(_WIN32)
     const rtc_console::StereoFisheyeCalibration* selected = nullptr;
+    std::string camera;
     int eye = 0;
     int columns = 1, rows = 1;
     double origin_x = 0, origin_y = 0, region_width = 1, region_height = 1;
     if (frame.source_id == kExternalVideoSource) {
+      camera = kExternalVideoSource;
       selected = fisheye_calibration_.get();
       eye = (rect->left + rect->right) * 0.5f >= 0.5f ? 1 : 0;
       region_width = 0.5;
@@ -3867,16 +3916,21 @@ class RtcConsoleApp {
     } else if (frame.source_id == "surround_grid") {
       const int column = std::clamp(static_cast<int>(rect->left + rect->right), 0, 1);
       const int row = std::clamp(static_cast<int>(rect->top + rect->bottom), 0, 1);
-      selected = SurroundFisheye(kSurroundCameraNames[row * 2 + column]);
+      camera = kSurroundCameraNames[row * 2 + column];
+      selected = SurroundFisheye(camera);
       origin_x = column * 0.5; origin_y = row * 0.5;
       region_width = region_height = 0.5;
       columns = rows = 2;
     } else if (frame.source_id.find("surround_") == 0) {
-      selected = SurroundFisheye(frame.source_id.substr(9));
+      camera = frame.source_id.substr(9);
+      selected = SurroundFisheye(camera);
     }
     // A missing camera calibration falls back to raw rendering and raw overlays.
     if (!FisheyeMatchesFrame(selected, frame, columns, rows)) return true;
     const auto& calibration = *selected;
+    const double strength = camera == kExternalVideoSource ?
+        stereo_fisheye_strength_ : SurroundFisheyeStrength(camera);
+    if (strength <= 0.0) return true;
     const NormalizedRect source{
         static_cast<float>(std::max<double>(rect->left, origin_x)),
         static_cast<float>(std::max<double>(rect->top, origin_y)),
@@ -3893,12 +3947,10 @@ class RtcConsoleApp {
         const double y = edge >= 2 ? source.top + t * (source.bottom - source.top) :
             edge == 0 ? source.top : source.bottom;
         double rx = 0, ry = 0;
-        if (!rtc_console::FisheyeRectifiedPoint(calibration.eyes[eye],
+        if (!rtc_console::FisheyeDisplayPoint(calibration, eye,
             (x - origin_x) / region_width * calibration.width - 0.5,
-            (y - origin_y) / region_height * calibration.height - 0.5, &rx, &ry)) continue;
-        const auto& crop = calibration.valid_crop;
-        rx = ((rx + 0.5) / calibration.width - crop[0]) / (crop[2] - crop[0]);
-        ry = ((ry + 0.5) / calibration.height - crop[1]) / (crop[3] - crop[1]);
+            (y - origin_y) / region_height * calibration.height - 0.5,
+            strength, &rx, &ry)) continue;
         min_x = std::min(min_x, rx); max_x = std::max(max_x, rx);
         min_y = std::min(min_y, ry); max_y = std::max(max_y, ry);
         found = true;
@@ -4960,6 +5012,8 @@ class RtcConsoleApp {
   rtc_console::StereoFisheyeRenderer fisheye_renderer_;
   bool render_fisheye_ = false;
   bool render_surround_fisheye_ = false;
+  double stereo_fisheye_strength_ = 1.0;
+  std::map<std::string, double> surround_fisheye_strengths_;
   uint64_t fisheye_hint_until_ms_ = 0;
 #endif
   std::map<RtcSessionId, uint64_t> video_view_frame_thresholds_;

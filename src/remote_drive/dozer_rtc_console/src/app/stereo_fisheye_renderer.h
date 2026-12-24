@@ -19,7 +19,8 @@ class StereoFisheyeRenderer {
   void DrawImage(ImDrawList* list, ImTextureID texture, ImVec2 min, ImVec2 max,
                  ImVec2 uv_min, ImVec2 uv_max, const StereoFisheyeCalibration* calibration,
                  int width, int height, bool interleave, bool single_camera = false,
-                 std::array<float, 4> source_region = {{0, 0, 1, 1}});
+                 std::array<float, 4> source_region = {{0, 0, 1, 1}},
+                 float strength = 1.0f);
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

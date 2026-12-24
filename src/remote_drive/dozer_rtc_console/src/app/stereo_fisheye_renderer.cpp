@@ -35,6 +35,7 @@ uniform float DrawWidth;
 uniform float DrawHeight;
 uniform int Interleave;
 uniform int CorrectFisheye;
+uniform float Strength;
 uniform int SingleCamera;
 uniform vec4 SourceRegion;
 uniform mat3 RayLeft;
@@ -49,10 +50,10 @@ in vec4 Frag_Color;
 out vec4 Out_Color;
 void main() {
   bool rightEye;
-  vec2 uv;
+  vec2 rawUv;
   if (SingleCamera != 0) {
     rightEye = false;
-    uv = (Frag_UV - SourceRegion.xy) / (SourceRegion.zw - SourceRegion.xy);
+    rawUv = (Frag_UV - SourceRegion.xy) / (SourceRegion.zw - SourceRegion.xy);
   } else if (Interleave != 0) {
     float column = floor((Frag_UV.x - Crop.x) / (Crop.z - Crop.x) * DrawWidth);
     rightEye = mod(column, 2.0) >= 1.0;
@@ -61,10 +62,10 @@ void main() {
     // Both eyes in a pair use the same rectified output column, matching the
     // original interleaver; alternating eyes must not introduce an x offset.
     float rectifiedX = mix(Crop.x * EyeSize.x, Crop.z * EyeSize.x - 1.0, t);
-    uv = vec2((rectifiedX + 0.5) / EyeSize.x, Frag_UV.y);
+    rawUv = vec2((rectifiedX + 0.5) / EyeSize.x, Frag_UV.y);
   } else {
     rightEye = Frag_UV.x >= 0.5;
-    uv = vec2(Frag_UV.x * 2.0 - (rightEye ? 1.0 : 0.0), Frag_UV.y);
+    rawUv = vec2(Frag_UV.x * 2.0 - (rightEye ? 1.0 : 0.0), Frag_UV.y);
   }
   if (CorrectFisheye == 0) {
     // Match the original CPU interleaver's nearest-pixel, endpoint-aligned
@@ -73,7 +74,7 @@ void main() {
                       0.0, DrawHeight - 1.0);
     float t = DrawHeight > 1.0 ? row / (DrawHeight - 1.0) : 0.0;
     float sourceY = mix(Crop.y * EyeSize.y, Crop.w * EyeSize.y - 1.0, t);
-    vec2 pixel = floor(vec2(uv.x * EyeSize.x - 0.5, sourceY) + vec2(0.5));
+    vec2 pixel = floor(vec2(rawUv.x * EyeSize.x - 0.5, sourceY) + vec2(0.5));
     pixel = clamp(pixel, vec2(0), EyeSize - vec2(1));
     vec2 source = (pixel + vec2(0.5)) / EyeSize;
     source.x = (source.x + (rightEye ? 1.0 : 0.0)) * 0.5;
@@ -82,26 +83,37 @@ void main() {
   }
   // Apply one common crop after selecting the eye and the interleaved column.
   // Both eyes use identical zoom and offset, retaining rectified epipolar lines.
-  uv = mix(ValidCrop.xy, ValidCrop.zw, uv);
+  vec2 uv = mix(ValidCrop.xy, ValidCrop.zw, rawUv);
   mat3 h = rightEye ? RayRight : RayLeft;
   vec4 k = rightEye ? KRight : KLeft;
   vec4 d = rightEye ? DRight : DLeft;
   vec3 ray = h * vec3(uv * EyeSize - vec2(0.5), 1.0);
-  if (any(isnan(ray)) || any(isinf(ray)) || ray.z <= 0.0000001) {
-    Out_Color = vec4(0, 0, 0, Frag_Color.a); return;
+  vec2 pixel = vec2(0.0);
+  bool model_valid = !(any(isnan(ray)) || any(isinf(ray)) || ray.z <= 0.0000001);
+  if (model_valid) {
+    vec2 plane = ray.xy / ray.z;
+    float r = length(plane);
+    float theta = atan(r);
+    model_valid = !(isnan(theta) || isinf(theta)) &&
+        theta < (rightEye ? MaxTheta.y : MaxTheta.x);
+    if (model_valid) {
+      float t2 = theta * theta;
+      float scale = r < 0.000001 ? 1.0 : theta *
+          (1.0 + t2 * (d.x + t2 * (d.y + t2 * (d.z + t2 * d.w)))) / r;
+      pixel = k.xy * plane * scale + k.zw;
+      model_valid = !(any(isnan(pixel)) || any(isinf(pixel)));
+    }
   }
-  vec2 plane = ray.xy / ray.z;
-  float r = length(plane);
-  float theta = atan(r);
-  if (isnan(theta) || isinf(theta) || theta >= (rightEye ? MaxTheta.y : MaxTheta.x)) {
-    Out_Color = vec4(0, 0, 0, Frag_Color.a); return;
+  if (Strength < 1.0) {
+    // Partial correction stays inside the automatic crop: blend the cropped raw
+    // coordinate with the rectified one, falling back to raw where the lens
+    // model is invalid at this pixel.
+    vec2 rawPixel = uv * EyeSize - vec2(0.5);
+    pixel = model_valid ? mix(rawPixel, pixel, Strength) : rawPixel;
   }
-  float t2 = theta * theta;
-  float scale = r < 0.000001 ? 1.0 : theta *
-      (1.0 + t2 * (d.x + t2 * (d.y + t2 * (d.z + t2 * d.w)))) / r;
-  vec2 pixel = k.xy * plane * scale + k.zw;
-  if (any(isnan(pixel)) || any(isinf(pixel)) ||
-      any(lessThan(pixel, vec2(-0.5))) || any(greaterThanEqual(pixel, EyeSize - vec2(0.5)))) {
+  if ((Strength >= 1.0 && !model_valid) ||
+      any(lessThan(pixel, vec2(-0.5))) ||
+      any(greaterThanEqual(pixel, EyeSize - vec2(0.5)))) {
     Out_Color = vec4(0, 0, 0, Frag_Color.a); return;
   }
   // Clamp INSIDE the selected eye, so bilinear filtering never crosses the seam.
@@ -150,7 +162,7 @@ struct StereoFisheyeRenderer::Impl {
   GLuint program = 0;
   std::string error;
   enum Uniform {
-    Projection, Texture, Interleave, CorrectFisheye, SingleCamera, SourceRegion,
+    Projection, Texture, Interleave, CorrectFisheye, Strength, SingleCamera, SourceRegion,
     DrawWidth, DrawHeight, EyeSize, Crop, ValidCrop, RayLeft, RayRight,
     KLeft, KRight, DLeft, DRight, MaxTheta, UniformCount
   };
@@ -166,6 +178,7 @@ struct StereoFisheyeRenderer::Impl {
     const Mapping* mapping = nullptr;
     int width, height;
     float draw_width, draw_height;
+    float strength;
     ImVec2 uv_min, uv_max;
     std::array<float, 16> projection;
     std::array<float, 4> source_region;
@@ -217,7 +230,7 @@ struct StereoFisheyeRenderer::Impl {
         GetProgramInfoLog(program, sizeof(log), nullptr, log);
         throw std::runtime_error(std::string("Fisheye shader link failed: ") + log);
       }
-      const char* names[] = {"ProjMtx", "Texture", "Interleave", "CorrectFisheye",
+      const char* names[] = {"ProjMtx", "Texture", "Interleave", "CorrectFisheye", "Strength",
           "SingleCamera", "SourceRegion", "DrawWidth", "DrawHeight", "EyeSize",
           "Crop", "ValidCrop", "RayLeft", "RayRight", "KLeft", "KRight", "DLeft", "DRight", "MaxTheta"};
       static_assert(sizeof(names) / sizeof(names[0]) == UniformCount, "Shader uniform table mismatch");
@@ -250,6 +263,7 @@ struct StereoFisheyeRenderer::Impl {
       gl.Uniform1i(location[Texture], 0);
       gl.Uniform1i(location[Interleave], draw.interleave ? 1 : 0);
       gl.Uniform1i(location[CorrectFisheye], draw.mapping ? 1 : 0);
+      gl.Uniform1f(location[Strength], draw.strength);
       gl.Uniform1i(location[SingleCamera], draw.single_camera ? 1 : 0);
       gl.Uniform4fv(location[SourceRegion], 1, draw.source_region.data());
       gl.Uniform1f(location[DrawWidth], draw.draw_width);
@@ -294,7 +308,7 @@ void StereoFisheyeRenderer::Shutdown() {
 void StereoFisheyeRenderer::DrawImage(ImDrawList* list, ImTextureID texture,
     ImVec2 min, ImVec2 max, ImVec2 uv_min, ImVec2 uv_max,
     const StereoFisheyeCalibration* calibration, int width, int height, bool interleave,
-    bool single_camera, std::array<float, 4> source_region) {
+    bool single_camera, std::array<float, 4> source_region, float strength) {
   const auto* viewport = ImGui::GetMainViewport();
   if (width <= 0 || height <= 0 || viewport->Size.x <= 0 || viewport->Size.y <= 0) return;
   if (calibration && !FisheyeResolutionMatches(*calibration, width, height)) {
@@ -332,6 +346,7 @@ void StereoFisheyeRenderer::DrawImage(ImDrawList* list, ImTextureID texture,
   draw.single_camera = single_camera;
   draw.source_region = source_region;
   draw.interleave = interleave;
+  draw.strength = std::clamp(strength, 0.0f, 1.0f);
   draw.draw_width = std::max(1.0f, std::round((max.x - min.x) *
       ImGui::GetIO().DisplayFramebufferScale.x));
   draw.draw_height = std::max(1.0f, std::round((max.y - min.y) *

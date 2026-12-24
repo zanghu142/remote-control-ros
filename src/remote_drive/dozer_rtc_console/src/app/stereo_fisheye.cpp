@@ -166,11 +166,12 @@ std::array<double, 9> Inverse(const std::array<double, 9>& m) {
            (m[0]*m[4]-m[1]*m[3])/determinant}};
 }
 
-bool ValidSourcePixel(const FisheyeUniforms& u, double theta_limit,
-                      double x, double y, int width, int height) {
+bool RectifiedModelPixel(const FisheyeUniforms& u, double theta_limit,
+                         double x, double y, double* source_x, double* source_y,
+                         double min_z = 1e-12) {
   const auto& h = u.rectified_to_ray;
   const double z = h[2] * x + h[5] * y + h[8];
-  if (z <= 1e-12) return false;
+  if (z <= min_z) return false;
   const double a = (h[0] * x + h[3] * y + h[6]) / z;
   const double b = (h[1] * x + h[4] * y + h[7]) / z;
   const double radius = std::hypot(a, b);
@@ -178,18 +179,38 @@ bool ValidSourcePixel(const FisheyeUniforms& u, double theta_limit,
   if (!std::isfinite(theta) || theta >= theta_limit) return false;
   const auto& d = u.distortion;
   const double scale = radius < 1e-12 ? 1.0 : DistortedTheta(d, theta) / radius;
-  const double source_x = u.intrinsics[0] * a * scale + u.intrinsics[2];
-  const double source_y = u.intrinsics[1] * b * scale + u.intrinsics[3];
+  *source_x = u.intrinsics[0] * a * scale + u.intrinsics[2];
+  *source_y = u.intrinsics[1] * b * scale + u.intrinsics[3];
+  return std::isfinite(*source_x) && std::isfinite(*source_y);
+}
+
+bool ValidSourcePixel(const FisheyeUniforms& u, double theta_limit,
+                      double x, double y, int width, int height) {
+  double source_x = 0, source_y = 0;
+  if (!RectifiedModelPixel(u, theta_limit, x, y, &source_x, &source_y)) return false;
   // Leave a sampling margin inside each eye for bilinear filtering, floating
   // point error and changes in the received resolution.
   const double margin_x = std::max(2.0, width * 0.005);
   const double margin_y = std::max(2.0, height * 0.005);
-  return std::isfinite(source_x) && std::isfinite(source_y) &&
-      source_x >= margin_x && source_x <= width - 1 - margin_x &&
+  return source_x >= margin_x && source_x <= width - 1 - margin_x &&
       source_y >= margin_y && source_y <= height - 1 - margin_y;
 }
 
-std::array<float, 4> CommonValidCrop(const StereoFisheyeCalibration& calibration) {
+bool BlendedSourcePixel(const FisheyeUniforms& u, double theta_limit, double strength,
+                        double x, double y, int width, int height) {
+  double rect_x = 0, rect_y = 0;
+  const bool rect_valid = RectifiedModelPixel(u, theta_limit, x, y, &rect_x, &rect_y);
+  const double source_x = rect_valid ? (1.0 - strength) * x + strength * rect_x : x;
+  const double source_y = rect_valid ? (1.0 - strength) * y + strength * rect_y : y;
+  if (!std::isfinite(source_x) || !std::isfinite(source_y)) return false;
+  const double margin_x = std::max(2.0, width * 0.005);
+  const double margin_y = std::max(2.0, height * 0.005);
+  return source_x >= margin_x && source_x <= width - 1 - margin_x &&
+      source_y >= margin_y && source_y <= height - 1 - margin_y;
+}
+
+std::array<float, 4> CommonValidCrop(const StereoFisheyeCalibration& calibration,
+                                     double strength) {
   const auto left = MakeFisheyeUniforms(calibration, 0, calibration.width, calibration.height);
   const auto right = MakeFisheyeUniforms(calibration, 1, calibration.width, calibration.height);
   const double left_limit = left.max_theta;
@@ -208,9 +229,14 @@ std::array<float, 4> CommonValidCrop(const StereoFisheyeCalibration& calibration
       if (distance >= scale) continue;
       const double x = u * calibration.width - 0.5;
       const double y = v * calibration.height - 0.5;
-      if (!ValidSourcePixel(left, left_limit, x, y, calibration.width, calibration.height) ||
-          !ValidSourcePixel(right, right_limit, x, y, calibration.width, calibration.height))
-        scale = distance;
+      const bool valid = strength >= 1.0
+          ? ValidSourcePixel(left, left_limit, x, y, calibration.width, calibration.height) &&
+            ValidSourcePixel(right, right_limit, x, y, calibration.width, calibration.height)
+          : BlendedSourcePixel(left, left_limit, strength, x, y,
+                               calibration.width, calibration.height) &&
+            BlendedSourcePixel(right, right_limit, strength, x, y,
+                               calibration.width, calibration.height);
+      if (!valid) scale = distance;
     }
   }
   // Inset by one grid cell to avoid retaining unsampled slivers of the curved edge.
@@ -220,9 +246,36 @@ std::array<float, 4> CommonValidCrop(const StereoFisheyeCalibration& calibration
   const float inset = static_cast<float>((1 - scale) * 0.5);
   return {{inset, inset, 1 - inset, 1 - inset}};
 }
+
+bool DisplayToSourcePixel(const FisheyeUniforms& uniforms, double strength,
+                          const std::array<float, 4>& crop, int width, int height,
+                          double display_x, double display_y,
+                          double* source_x, double* source_y,
+                          bool require_bounds = true) {
+  const double uv_x = crop[0] + display_x * (crop[2] - crop[0]);
+  const double uv_y = crop[1] + display_y * (crop[3] - crop[1]);
+  const double x = uv_x * width - 0.5;
+  const double y = uv_y * height - 0.5;
+  double rect_x = 0, rect_y = 0;
+  const bool rect_valid =
+      RectifiedModelPixel(uniforms, uniforms.max_theta, x, y, &rect_x, &rect_y);
+  const bool full_strength = strength >= 1.0;
+  if (full_strength && !rect_valid) return false;
+  const double mapped_x = rect_valid ? (1.0 - strength) * x + strength * rect_x : x;
+  const double mapped_y = rect_valid ? (1.0 - strength) * y + strength * rect_y : y;
+  if (!std::isfinite(mapped_x) || !std::isfinite(mapped_y)) return false;
+  if (require_bounds &&
+      (mapped_x < -0.5 || mapped_x >= width - 0.5 ||
+       mapped_y < -0.5 || mapped_y >= height - 0.5))
+    return false;
+  *source_x = mapped_x;
+  *source_y = mapped_y;
+  return true;
+}
 }
 
-StereoFisheyeCalibration LoadStereoFisheyeCalibration(const std::string& path) {
+StereoFisheyeCalibration LoadStereoFisheyeCalibration(const std::string& path,
+                                                      double strength) {
   std::ifstream input(path);
   if (!input) throw std::runtime_error("Cannot open stereo fisheye calibration: " + path);
   const auto root = ReadYamlFields(input);
@@ -243,11 +296,15 @@ StereoFisheyeCalibration LoadStereoFisheyeCalibration(const std::string& path) {
     // Validate matrix invertibility before the first received frame.
     MakeFisheyeUniforms(result, i, result.width, result.height);
   }
-  result.valid_crop = CommonValidCrop(result);
+  const double clamped = std::clamp(strength, 0.0, 1.0);
+  result.valid_crop = clamped <= 0.0
+      ? std::array<float, 4>{{0, 0, 1, 1}}
+      : CommonValidCrop(result, clamped);
   return result;
 }
 
-StereoFisheyeCalibration LoadSingleFisheyeCalibration(const std::string& path) {
+StereoFisheyeCalibration LoadSingleFisheyeCalibration(const std::string& path,
+                                                     double strength) {
   std::ifstream input(path);
   if (!input) throw std::runtime_error("Cannot open surround fisheye calibration: " + path);
   const auto root = ReadYamlFields(input);
@@ -268,7 +325,10 @@ StereoFisheyeCalibration LoadSingleFisheyeCalibration(const std::string& path) {
   eye.max_theta = MonotonicThetaLimit(eye.distortion);
   MakeFisheyeUniforms(result, 0, result.width, result.height);
   result.eyes[1] = eye;
-  result.valid_crop = CommonValidCrop(result);
+  const double clamped = std::clamp(strength, 0.0, 1.0);
+  result.valid_crop = clamped <= 0.0
+      ? std::array<float, 4>{{0, 0, 1, 1}}
+      : CommonValidCrop(result, clamped);
   return result;
 }
 
@@ -351,5 +411,126 @@ bool FisheyeRectifiedPoint(const FisheyeEye& eye, double x, double y,
   *rectified_x = projected[0] / projected[2];
   *rectified_y = projected[1] / projected[2];
   return std::isfinite(*rectified_x) && std::isfinite(*rectified_y);
+}
+
+bool FisheyeDisplayPoint(const StereoFisheyeCalibration& calibration, int eye,
+                         double source_x, double source_y, double strength,
+                         double* display_x, double* display_y) {
+  if (eye < 0 || eye > 1 || !display_x || !display_y ||
+      calibration.width <= 0 || calibration.height <= 0)
+    return false;
+  const int width = calibration.width;
+  const int height = calibration.height;
+  const auto& crop = calibration.valid_crop;
+  strength = std::clamp(strength, 0.0, 1.0);
+  if (strength <= 0.0) {
+    *display_x = (source_x + 0.5) / width;
+    *display_y = (source_y + 0.5) / height;
+    return std::isfinite(*display_x) && std::isfinite(*display_y);
+  }
+  if (strength >= 1.0) {
+    double rx = 0, ry = 0;
+    if (!FisheyeRectifiedPoint(calibration.eyes[eye], source_x, source_y, &rx, &ry))
+      return false;
+    *display_x = (((rx + 0.5) / width) - crop[0]) / (crop[2] - crop[0]);
+    *display_y = (((ry + 0.5) / height) - crop[1]) / (crop[3] - crop[1]);
+    return std::isfinite(*display_x) && std::isfinite(*display_y);
+  }
+  // Partial strength: the displayed (cropped) coordinate maps to the source
+  //   (1 - strength) * raw(cropped coordinate) + strength * rectified(cropped coordinate),
+  // falling back to raw where the lens model is invalid. Solve the inverse with
+  // a damped Newton iteration in normalized source coordinates.
+  const FisheyeUniforms uniforms =
+      MakeFisheyeUniforms(calibration, eye, width, height);
+  const double target_x = (source_x + 0.5) / width;
+  const double target_y = (source_y + 0.5) / height;
+  const auto evaluate = [&](double dx, double dy, double* mapped_x, double* mapped_y) {
+    double px = 0, py = 0;
+    if (!DisplayToSourcePixel(uniforms, strength, crop, width, height,
+                              dx, dy, &px, &py))
+      return false;
+    *mapped_x = (px + 0.5) / width;
+    *mapped_y = (py + 0.5) / height;
+    return true;
+  };
+  const double crop_width = crop[2] - crop[0];
+  const double crop_height = crop[3] - crop[1];
+  const double raw_x = (target_x - crop[0]) / crop_width;
+  const double raw_y = (target_y - crop[1]) / crop_height;
+  const auto solve = [&](double start_x, double start_y) {
+    double x = start_x, y = start_y;
+    constexpr double kEpsilon = 1e-4;
+    for (int iteration = 0; iteration < 24; ++iteration) {
+      double fx = 0, fy = 0;
+      if (!evaluate(x, y, &fx, &fy)) return false;
+      const double ex = fx - target_x, ey = fy - target_y;
+      const double error = std::max(std::abs(ex), std::abs(ey));
+      if (error < 1e-8) {
+        *display_x = x;
+        *display_y = y;
+        return true;
+      }
+      bool backward_x = false, backward_y = false;
+      double fx_x = 0, fy_x = 0, fx_y = 0, fy_y = 0;
+      if (!evaluate(x + kEpsilon, y, &fx_x, &fy_x)) {
+        if (!evaluate(x - kEpsilon, y, &fx_x, &fy_x)) return false;
+        backward_x = true;
+      }
+      if (!evaluate(x, y + kEpsilon, &fx_y, &fy_y)) {
+        if (!evaluate(x, y - kEpsilon, &fx_y, &fy_y)) return false;
+        backward_y = true;
+      }
+      const double j00 = backward_x ? (fx - fx_x) / kEpsilon : (fx_x - fx) / kEpsilon;
+      const double j10 = backward_x ? (fy - fy_x) / kEpsilon : (fy_x - fy) / kEpsilon;
+      const double j01 = backward_y ? (fx - fx_y) / kEpsilon : (fx_y - fx) / kEpsilon;
+      const double j11 = backward_y ? (fy - fy_y) / kEpsilon : (fy_y - fy) / kEpsilon;
+      const double determinant = j00 * j11 - j01 * j10;
+      if (!std::isfinite(determinant) || std::abs(determinant) < 1e-9) return false;
+      const double step_x = (j11 * ex - j01 * ey) / determinant;
+      const double step_y = (-j10 * ex + j00 * ey) / determinant;
+      if (!std::isfinite(step_x) || !std::isfinite(step_y)) return false;
+      bool accepted = false;
+      double scale = 1.0;
+      for (int attempt = 0; attempt < 5 && !accepted; ++attempt) {
+        const double candidate_x = x - scale * step_x;
+        const double candidate_y = y - scale * step_y;
+        double fx_next = 0, fy_next = 0;
+        if (evaluate(candidate_x, candidate_y, &fx_next, &fy_next)) {
+          const double next_error =
+              std::max(std::abs(fx_next - target_x), std::abs(fy_next - target_y));
+          if (next_error < error) {
+            x = candidate_x;
+            y = candidate_y;
+            accepted = true;
+            if (next_error < 1e-8) {
+              *display_x = x;
+              *display_y = y;
+              return true;
+            }
+          }
+        }
+        scale *= 0.5;
+      }
+      if (!accepted) return false;
+    }
+    double fx = 0, fy = 0;
+    if (evaluate(x, y, &fx, &fy) &&
+        std::max(std::abs(fx - target_x), std::abs(fy - target_y)) < 1e-5) {
+      *display_x = x;
+      *display_y = y;
+      return true;
+    }
+    return false;
+  };
+  if (solve(raw_x, raw_y)) return true;
+  double rx = 0, ry = 0;
+  if (!FisheyeRectifiedPoint(calibration.eyes[eye], source_x, source_y, &rx, &ry))
+    return false;
+  const double rect_x = (((rx + 0.5) / width) - crop[0]) / crop_width;
+  const double rect_y = (((ry + 0.5) / height) - crop[1]) / crop_height;
+  if (solve((1.0 - strength) * raw_x + strength * rect_x,
+            (1.0 - strength) * raw_y + strength * rect_y))
+    return true;
+  return solve(rect_x, rect_y);
 }
 }  // namespace rtc_console

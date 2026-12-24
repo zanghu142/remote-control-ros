@@ -75,6 +75,13 @@ static AppConfig ParseConfig(const nlohmann::json& root) {
     }
     config.stereo_fisheye_enabled = fisheye.at("enabled").get<bool>();
     config.stereo_fisheye_calibration = fisheye.at("calibration_file").get<std::string>();
+    if (fisheye.contains("strength")) {
+      const auto& strength = fisheye.at("strength");
+      if (!strength.is_number() || !std::isfinite(strength.get<double>()) ||
+          strength.get<double>() < 0.0 || strength.get<double>() > 1.0)
+        throw std::runtime_error("console.stereo_fisheye.strength must be between 0 and 1");
+      config.stereo_fisheye_strength = strength.get<double>();
+    }
   }
   if (console.contains("surround_fisheye")) {
     const auto& fisheye = console.at("surround_fisheye");
@@ -89,6 +96,32 @@ static AppConfig ParseConfig(const nlohmann::json& root) {
           files.at(entry.first).get<std::string>().empty())
         throw std::runtime_error("Missing or invalid surround calibration_file: " + entry.first);
       entry.second = files.at(entry.first).get<std::string>();
+    }
+    double default_strength = 1.0;
+    if (fisheye.contains("strength")) {
+      const auto& strength = fisheye.at("strength");
+      if (!strength.is_number() || !std::isfinite(strength.get<double>()) ||
+          strength.get<double>() < 0.0 || strength.get<double>() > 1.0)
+        throw std::runtime_error("console.surround_fisheye.strength must be between 0 and 1");
+      default_strength = strength.get<double>();
+    }
+    for (auto& entry : config.surround_fisheye_strengths) entry.second = default_strength;
+    if (fisheye.contains("strengths")) {
+      const auto& strengths = fisheye.at("strengths");
+      if (!strengths.is_object())
+        throw std::runtime_error("console.surround_fisheye.strengths must be an object");
+      for (auto entry = strengths.begin(); entry != strengths.end(); ++entry) {
+        auto target = config.surround_fisheye_strengths.find(entry.key());
+        if (target == config.surround_fisheye_strengths.end())
+          throw std::runtime_error(
+              "Unknown surround fisheye strength camera: " + entry.key());
+        if (!entry.value().is_number() || !std::isfinite(entry.value().get<double>()) ||
+            entry.value().get<double>() < 0.0 || entry.value().get<double>() > 1.0)
+          throw std::runtime_error(
+              "console.surround_fisheye.strengths." + entry.key() +
+              " must be between 0 and 1");
+        target->second = entry.value().get<double>();
+      }
     }
   }
   if (console.contains("key_bindings")) {
@@ -246,9 +279,11 @@ void SaveConfig(const std::string& config_path, const AppConfig& config) {
   nlohmann::json section = {
       {"room", config.room_id}, {"auto_open_room", config.auto_open_room},
       {"stereo_fisheye", {{"enabled", config.stereo_fisheye_enabled},
-                          {"calibration_file", config.stereo_fisheye_calibration}}},
+                          {"calibration_file", config.stereo_fisheye_calibration},
+                          {"strength", config.stereo_fisheye_strength}}},
       {"surround_fisheye", {{"enabled", config.surround_fisheye_enabled},
-                            {"calibration_files", config.surround_fisheye_calibrations}}},
+                            {"calibration_files", config.surround_fisheye_calibrations},
+                            {"strengths", config.surround_fisheye_strengths}}},
       {"device_slots", config.device_slots},
       {"key_bindings", config.key_bindings},
       {"steering", {{"wheel_range_deg", config.steering_wheel_range_deg}}}};

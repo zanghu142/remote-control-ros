@@ -91,6 +91,58 @@ void TestConfig() {
         "default room auto-open to disabled");
     Check(default_config.steering_wheel_range_deg == 900.0 &&
       !default_config.steering_servo_calibrated, "default steering is uncalibrated");
+  Check(default_config.stereo_fisheye_strength == 1.0 &&
+        default_config.surround_fisheye_strengths.at("front") == 1.0 &&
+        default_config.surround_fisheye_strengths.at("rear") == 1.0 &&
+        default_config.surround_fisheye_strengths.at("left") == 1.0 &&
+        default_config.surround_fisheye_strengths.at("right") == 1.0,
+        "default fisheye strength is fully corrected");
+  WriteConfig(path,
+              "{\"console\":{\"stereo_fisheye\":{\"enabled\":true,"
+              "\"calibration_file\":\"a.yml\",\"strength\":0.5},"
+              "\"surround_fisheye\":{\"enabled\":true,\"calibration_files\":{"
+              "\"front\":\"f\",\"rear\":\"r\",\"left\":\"l\",\"right\":\"rt\"},"
+              "\"strengths\":{\"front\":0.6,\"rear\":0.5,\"left\":0.4,\"right\":0.3}}}}");
+  const auto partial_fisheye = rtc_console::LoadConfig(path);
+  Check(partial_fisheye.stereo_fisheye_strength == 0.5 &&
+        partial_fisheye.surround_fisheye_strengths.at("front") == 0.6 &&
+        partial_fisheye.surround_fisheye_strengths.at("rear") == 0.5 &&
+        partial_fisheye.surround_fisheye_strengths.at("left") == 0.4 &&
+        partial_fisheye.surround_fisheye_strengths.at("right") == 0.3,
+        "load partial fisheye strength per surround camera");
+  WriteConfig(path,
+              "{\"console\":{\"surround_fisheye\":{\"enabled\":true,\"calibration_files\":{"
+              "\"front\":\"f\",\"rear\":\"r\",\"left\":\"l\",\"right\":\"rt\"},"
+              "\"strength\":0.7,\"strengths\":{\"front\":0.5}}}}");
+  const auto legacy_fisheye = rtc_console::LoadConfig(path);
+  Check(legacy_fisheye.surround_fisheye_strengths.at("front") == 0.5 &&
+        legacy_fisheye.surround_fisheye_strengths.at("rear") == 0.7 &&
+        legacy_fisheye.surround_fisheye_strengths.at("left") == 0.7 &&
+        legacy_fisheye.surround_fisheye_strengths.at("right") == 0.7,
+        "legacy surround strength applies as per-camera default");
+  for (const auto& strength : {"-0.1", "1.1", "\"0.5\"", "null"}) {
+    for (const auto& section : {
+      std::string("{\"stereo_fisheye\":{\"enabled\":true,\"calibration_file\":\"a.yml\",\"strength\":") +
+          strength + "}}",
+      std::string("{\"surround_fisheye\":{\"enabled\":true,\"calibration_files\":{\"front\":\"f\",\"rear\":\"r\",\"left\":\"l\",\"right\":\"rt\"},\"strength\":") +
+          strength + "}}",
+      std::string("{\"surround_fisheye\":{\"enabled\":true,\"calibration_files\":{\"front\":\"f\",\"rear\":\"r\",\"left\":\"l\",\"right\":\"rt\"},\"strengths\":{\"front\":") +
+          strength + "}}"}) {
+      WriteConfig(path, std::string("{\"console\":") + section + "}");
+      bool rejected = false;
+      try { rtc_console::LoadConfig(path); }
+      catch (const std::runtime_error&) { rejected = true; }
+      Check(rejected, "reject invalid fisheye strength");
+    }
+  }
+  WriteConfig(path,
+              "{\"console\":{\"surround_fisheye\":{\"enabled\":true,\"calibration_files\":{"
+              "\"front\":\"f\",\"rear\":\"r\",\"left\":\"l\",\"right\":\"rt\"},"
+              "\"strengths\":{\"top\":0.5}}}}");
+  bool unknown_strength_camera_rejected = false;
+  try { rtc_console::LoadConfig(path); }
+  catch (const std::runtime_error&) { unknown_strength_camera_rejected = true; }
+  Check(unknown_strength_camera_rejected, "reject unknown surround strength camera");
     for (const auto& limits : {"\"left_deg\":60,\"right_deg\":120",
                "\"left_deg\":120,\"right_deg\":60"}) {
       WriteConfig(path, std::string("{\"console\":{\"steering\":{\"wheel_range_deg\":1080,") +
@@ -251,17 +303,33 @@ void TestSaveConfig() {
   config.steering_servo_center_deg = 90;
   config.steering_servo_right_deg = 120;
   config.key_bindings["takeover"] = {"T", "F1"};
+  config.stereo_fisheye_strength = 0.6;
+  config.surround_fisheye_strengths["front"] = 0.4;
+  config.surround_fisheye_strengths["rear"] = 0.5;
+  config.surround_fisheye_strengths["left"] = 0.6;
+  config.surround_fisheye_strengths["right"] = 0.7;
   config.rtc_settings["api_server"] = "new:9090";
   rtc_console::SaveConfig(path, config);
   const auto saved = rtc_console::LoadConfig(path);
   Check(saved.room_id == "saved-room" && saved.auto_open_room &&
     saved.key_bindings.at("takeover").size() == 2 &&
-    saved.steering_servo_calibrated,
+    saved.steering_servo_calibrated &&
+    saved.stereo_fisheye_strength == 0.6 &&
+    saved.surround_fisheye_strengths.at("front") == 0.4 &&
+    saved.surround_fisheye_strengths.at("rear") == 0.5 &&
+    saved.surround_fisheye_strengths.at("left") == 0.6 &&
+    saved.surround_fisheye_strengths.at("right") == 0.7,
     "round trip all console settings");
   nlohmann::json root;
   { std::ifstream input(path); input >> root; }
   Check(root["console"]["custom"] == 17 && root["edge"]["config"] == "missing.json" &&
-    root["api_server"] == "new:9090", "preserve unrelated fields and save RTC settings");
+    root["api_server"] == "new:9090" &&
+    root["console"]["stereo_fisheye"]["strength"] == 0.6 &&
+    root["console"]["surround_fisheye"]["strengths"]["front"] == 0.4 &&
+    root["console"]["surround_fisheye"]["strengths"]["rear"] == 0.5 &&
+    root["console"]["surround_fisheye"]["strengths"]["left"] == 0.6 &&
+    root["console"]["surround_fisheye"]["strengths"]["right"] == 0.7,
+    "preserve unrelated fields and save RTC settings");
   config.room_id.clear();
   bool rejected = false;
   try { rtc_console::SaveConfig(path, config); }
