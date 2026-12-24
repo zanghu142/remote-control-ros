@@ -35,6 +35,9 @@ perception_argument=false
 perception_backend=auto
 # 空表示按平台自动选择：RK3588 用 config-rk3588/rtc.cfg（相机映射不同）
 rtc_config=''
+# 相机/平台组合：auto（默认，自动识别）| jetson-gmsl | rk3588-gmsl | rk3588-ahd
+# （也可用环境变量 DOZER_CAMERA_PROFILE 或 --camera-profile 指定）
+camera_profile=''
 
 # 运行期平台判定：与构建期 DOZER_TARGET_PLATFORM 对应，按硬件能力区分。
 # 相机设备映射随平台不同（Jetson GMSL 用 /dev/video0-5，RK3588 的 CIF 节点不同），
@@ -71,6 +74,8 @@ usage() {
       '                             tensorrt = Jetson TensorRT, rknn = RK3588 NPU.' \
       '  --rtc-config PATH           RTC config file. Default: platform-specific' \
       '                             (RK3588 uses config-rk3588/rtc.cfg).' \
+      '  --camera-profile NAME       Camera/platform profile: auto|jetson-gmsl|rk3588-gmsl|rk3588-ahd.' \
+      '                             Default auto: detects from hardware (max9296 -> GMSL, jaguar1 -> AHD).' \
       '  --radar-names NAMES         Comma-separated radars (default: front_left,front_right,rear).'
   fi
   printf '%s\n' \
@@ -108,6 +113,11 @@ while (( $# > 0 )); do
     --rtc-config)
       (( $# >= 2 )) || argument_error '--rtc-config requires a config file path.'
       rtc_config="$2"
+      shift
+      ;;
+    --camera-profile)
+      (( $# >= 2 )) || argument_error '--camera-profile requires a value: auto|jetson-gmsl|rk3588-gmsl|rk3588-ahd.'
+      camera_profile="$2"
       shift
       ;;
     --radar-names)
@@ -155,11 +165,50 @@ for camera_name in "${selected_perception_cameras[@]}"; do
   selected_camera_names["$camera_name"]=true
 done
 
-# 按平台自动选择 RTC 配置：不同平台的相机设备映射不同，用错配置会打开失败。
+# 按平台 + 相机类型（GMSL/AHD）自动选择 RTC 配置：三套系统的相机设备映射不同，用错配置会打开失败。
 runtime_platform="$(detect_platform)"
-if [[ -z "$rtc_config" && "$runtime_platform" == "rk3588" \
-      && -f "$workspace/config-rk3588/rtc.cfg" ]]; then
-  rtc_config="$workspace/config-rk3588/rtc.cfg"
+
+# RK3588 有两种相机板型：GMSL（max9296 解串器）和 AHD（jaguar1 桥接芯片）。
+# 看 v4l-subdev 的 name：含 max9296 是 GMSL 板；含 jaguar1 是 AHD 板。
+detect_rk3588_camera_type() {
+  local names
+  names="$(cat /sys/class/video4linux/v4l-subdev*/name 2>/dev/null || true)"
+  if [[ "$names" == *max9296* ]]; then
+    printf 'gmsl'
+  elif [[ "$names" == *jaguar1* ]]; then
+    printf 'ahd'
+  elif [[ -e /dev/video22 && -e /dev/video23 ]]; then
+    printf 'gmsl'
+  else
+    printf 'ahd'
+  fi
+}
+
+if [[ -z "$camera_profile" ]]; then
+  camera_profile="${DOZER_CAMERA_PROFILE:-auto}"
+fi
+if [[ "$camera_profile" == "auto" ]]; then
+  case "$runtime_platform" in
+    jetson) camera_profile='jetson-gmsl' ;;
+    rk3588) camera_profile="rk3588-$(detect_rk3588_camera_type)" ;;
+    *) camera_profile='generic' ;;
+  esac
+  printf 'Camera profile: %s (auto)\n' "$camera_profile"
+else
+  printf 'Camera profile: %s (explicit)\n' "$camera_profile"
+fi
+case "$camera_profile" in
+  jetson-gmsl|rk3588-gmsl|rk3588-ahd|generic) ;;
+  *) argument_error "Unknown camera profile: $camera_profile (expect auto|jetson-gmsl|rk3588-gmsl|rk3588-ahd)" ;;
+esac
+
+if [[ -z "$rtc_config" ]]; then
+  case "$camera_profile" in
+    rk3588-gmsl)
+      [[ -f "$workspace/config-rk3588/rtc.cfg" ]] && rtc_config="$workspace/config-rk3588/rtc.cfg" ;;
+    rk3588-ahd)
+      [[ -f "$workspace/config-rk3588/rtc-ahd.cfg" ]] && rtc_config="$workspace/config-rk3588/rtc-ahd.cfg" ;;
+  esac
 fi
 if [[ -n "$rtc_config" ]]; then
   printf 'Platform: %s, RTC config: %s\n' "$runtime_platform" "$rtc_config"
@@ -383,7 +432,7 @@ fi
 
 # RK3588/LPS3588：GMSL 相机上电后需要先初始化 max9296 解串器（掉电不保留，
 # 每次开机都要做）。该脚本同时把 max9296 subdev 的 mbus 格式设为 1920x1080。
-if [[ "$runtime_platform" == "rk3588" && "${DOZER_SKIP_GMSL_INIT:-0}" != "1" \
+if [[ "$camera_profile" == "rk3588-gmsl" && "${DOZER_SKIP_GMSL_INIT:-0}" != "1" \
       && -x "$workspace/config-rk3588/gmsl_init.sh" ]]; then
   printf 'GMSL camera init: %s\n' "$workspace/config-rk3588/gmsl_init.sh"
   "$workspace/config-rk3588/gmsl_init.sh" || printf 'GMSL camera init failed (see above); continuing\n' >&2
