@@ -211,8 +211,8 @@ bool BlendedSourcePixel(const FisheyeUniforms& u, double theta_limit, double str
 
 std::array<float, 4> CommonValidCrop(const StereoFisheyeCalibration& calibration,
                                      double strength) {
-  const auto left = MakeFisheyeUniforms(calibration, 0, calibration.width, calibration.height);
-  const auto right = MakeFisheyeUniforms(calibration, 1, calibration.width, calibration.height);
+  const auto& left = calibration.native_uniforms[0];
+  const auto& right = calibration.native_uniforms[1];
   const double left_limit = left.max_theta;
   const double right_limit = right.max_theta;
   const int columns = std::min(calibration.width, 1024);
@@ -294,7 +294,7 @@ StereoFisheyeCalibration LoadStereoFisheyeCalibration(const std::string& path,
     ValidateEye(eye);
     eye.max_theta = MonotonicThetaLimit(eye.distortion);
     // Validate matrix invertibility before the first received frame.
-    MakeFisheyeUniforms(result, i, result.width, result.height);
+    result.native_uniforms[i] = MakeFisheyeUniforms(result, i, result.width, result.height);
   }
   const double clamped = std::clamp(strength, 0.0, 1.0);
   result.valid_crop = clamped <= 0.0
@@ -323,8 +323,8 @@ StereoFisheyeCalibration LoadSingleFisheyeCalibration(const std::string& path,
       eye.projection[row * 4 + col] = projection[row * 3 + col];
   ValidateEye(eye);
   eye.max_theta = MonotonicThetaLimit(eye.distortion);
-  MakeFisheyeUniforms(result, 0, result.width, result.height);
   result.eyes[1] = eye;
+  result.native_uniforms.fill(MakeFisheyeUniforms(result, 0, result.width, result.height));
   const double clamped = std::clamp(strength, 0.0, 1.0);
   result.valid_crop = clamped <= 0.0
       ? std::array<float, 4>{{0, 0, 1, 1}}
@@ -440,8 +440,7 @@ bool FisheyeDisplayPoint(const StereoFisheyeCalibration& calibration, int eye,
   //   (1 - strength) * raw(cropped coordinate) + strength * rectified(cropped coordinate),
   // falling back to raw where the lens model is invalid. Solve the inverse with
   // a damped Newton iteration in normalized source coordinates.
-  const FisheyeUniforms uniforms =
-      MakeFisheyeUniforms(calibration, eye, width, height);
+  const auto& uniforms = calibration.native_uniforms[eye];
   const double target_x = (source_x + 0.5) / width;
   const double target_y = (source_y + 0.5) / height;
   const auto evaluate = [&](double dx, double dy, double* mapped_x, double* mapped_y) {

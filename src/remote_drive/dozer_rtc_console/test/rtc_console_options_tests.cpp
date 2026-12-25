@@ -127,7 +127,7 @@ void TestConfig() {
       std::string("{\"surround_fisheye\":{\"enabled\":true,\"calibration_files\":{\"front\":\"f\",\"rear\":\"r\",\"left\":\"l\",\"right\":\"rt\"},\"strength\":") +
           strength + "}}",
       std::string("{\"surround_fisheye\":{\"enabled\":true,\"calibration_files\":{\"front\":\"f\",\"rear\":\"r\",\"left\":\"l\",\"right\":\"rt\"},\"strengths\":{\"front\":") +
-          strength + "}}"}) {
+          strength + "}}}"}) {
       WriteConfig(path, std::string("{\"console\":") + section + "}");
       bool rejected = false;
       try { rtc_console::LoadConfig(path); }

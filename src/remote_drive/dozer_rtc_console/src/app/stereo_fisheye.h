@@ -13,6 +13,13 @@ struct FisheyeEye {
   double max_theta = 1.5706963267948966;
 };
 
+struct FisheyeUniforms {
+  std::array<float, 9> rectified_to_ray{};  // Column-major, for GLSL.
+  std::array<float, 4> intrinsics{};        // fx, fy, cx, cy at received resolution.
+  std::array<float, 4> distortion{};
+  float max_theta = 1.5706963f;
+};
+
 struct StereoFisheyeCalibration {
   int width = 0;  // Calibration resolution of ONE eye.
   int height = 0;
@@ -20,13 +27,8 @@ struct StereoFisheyeCalibration {
   // Normalized common rectangle in the rectified image, shared by both eyes.
   // Centered and uniform so cropping preserves aspect and stereo alignment.
   std::array<float, 4> valid_crop{{0, 0, 1, 1}};
-};
-
-struct FisheyeUniforms {
-  std::array<float, 9> rectified_to_ray{};  // Column-major, for GLSL.
-  std::array<float, 4> intrinsics{};        // fx, fy, cx, cy at received resolution.
-  std::array<float, 4> distortion{};
-  float max_theta = 1.5706963f;
+  // 裁剪和检测框都使用标定分辨率，加载时一次性求逆并计算畸变有效范围。
+  std::array<FisheyeUniforms, 2> native_uniforms;
 };
 
 StereoFisheyeCalibration LoadStereoFisheyeCalibration(const std::string& path,

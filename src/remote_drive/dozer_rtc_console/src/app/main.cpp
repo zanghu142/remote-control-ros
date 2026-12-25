@@ -646,7 +646,6 @@ class RtcConsoleApp {
         fisheye_calibration_ = std::make_unique<rtc_console::StereoFisheyeCalibration>(
             rtc_console::LoadStereoFisheyeCalibration(
                 calibration_path(reference), config.stereo_fisheye_strength));
-        render_fisheye_ = config.stereo_fisheye_enabled;
         AppendLog(std::string("双目鱼眼标定已加载：") + reference);
         const auto& crop = fisheye_calibration_->valid_crop;
         AppendLog("双目鱼眼矫正：黑边裁剪共用中心 " + percent_text(crop[2] - crop[0]) +
@@ -672,8 +671,8 @@ class RtcConsoleApp {
           AppendLog("环视 " + entry.first + " 鱼眼矫正不可用：" + error.what());
         }
       }
-      render_surround_fisheye_ = config.surround_fisheye_enabled &&
-          !surround_fisheye_calibrations_.empty();
+      render_fisheye_ = config.stereo_fisheye_enabled && CanCorrectStereo();
+      render_surround_fisheye_ = config.surround_fisheye_enabled && CanCorrectSurround();
     }
 #endif
     if (!options_.room_id_from_command_line) {
@@ -1893,15 +1892,19 @@ class RtcConsoleApp {
   void UpdateVehicleInputFromKeyboard() {
 #if defined(_WIN32)
     if (!ImGui::GetIO().WantTextInput && ActionPressed("toggle_fisheye")) {
-      if ((!fisheye_calibration_ && surround_fisheye_calibrations_.empty()) ||
-          !fisheye_renderer_.Error().empty()) {
-        AppendLog("无法启用鱼眼矫正，请检查标定文件和 GPU 初始化日志");
+      const bool stereo = CanCorrectStereo();
+      const bool surround = CanCorrectSurround();
+      fisheye_hint_until_ms_ = SteadyTimeMs() + 1500;
+      if (!fisheye_renderer_.Error().empty()) {
+        AppendLog("无法启用鱼眼矫正，请检查 GPU 初始化日志");
+      } else if (!stereo && !surround) {
+        AppendLog("保持原始画面，未找到标定可用且矫正强度大于零的相机");
       } else {
         const bool enable = !(render_fisheye_ || render_surround_fisheye_);
-        render_fisheye_ = enable && fisheye_calibration_ != nullptr;
-        render_surround_fisheye_ = enable && !surround_fisheye_calibrations_.empty();
-        fisheye_hint_until_ms_ = SteadyTimeMs() + 1500;
-        AppendLog(enable ? "双目／环视显示：鱼眼矫正画面" : "双目／环视显示：原始画面");
+        render_fisheye_ = enable && stereo;
+        render_surround_fisheye_ = enable && surround;
+        AppendLog(enable ? "已启用可用相机的鱼眼矫正，实际画面以各路提示为准" :
+                           "双目／环视显示：原始画面");
       }
     }
 #endif
@@ -3798,6 +3801,20 @@ class RtcConsoleApp {
     return 0.0;
 #endif
   }
+
+#if defined(_WIN32)
+  bool CanCorrectStereo() const {
+    return fisheye_calibration_ && stereo_fisheye_strength_ > 0.0;
+  }
+
+  bool CanCorrectSurround() const {
+    // 只检查成功加载的相机，避免未加载的标定或零强度通道影响首次切换。
+    for (const auto& calibration : surround_fisheye_calibrations_) {
+      if (SurroundFisheyeStrength(calibration.first) > 0.0) return true;
+    }
+    return false;
+  }
+#endif
 
   bool FisheyeMatchesFrame(const rtc_console::StereoFisheyeCalibration* calibration,
                            const VideoFrameView& frame, int columns, int rows) const {

@@ -5,8 +5,16 @@ execute_process(COMMAND "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --config "${
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "Install failed: ${output}${error}")
 endif()
-foreach(name rtc_console.exe vtsrtc.dll rtc.cfg console.cfg)
-  if(NOT EXISTS "${prefix}/bin/${name}")
+# 复用安装目录时，旧文件可能掩盖本次漏装，同时核对 Runtime 安装清单。
+file(STRINGS "${BUILD_DIR}/install_manifest_Runtime.txt" installed_files ENCODING UTF-8)
+foreach(name rtc_console.exe vtsrtc.dll rtc.cfg console.cfg
+    fisheye_calibration/stereo_fisheye_extrinsics.yml
+    fisheye_calibration/surround_front_fisheye.yml
+    fisheye_calibration/surround_rear_fisheye.yml
+    fisheye_calibration/surround_left_fisheye.yml
+    fisheye_calibration/surround_right_fisheye.yml)
+  list(FIND installed_files "${prefix}/bin/${name}" installed_index)
+  if(installed_index EQUAL -1 OR NOT EXISTS "${prefix}/bin/${name}")
     message(FATAL_ERROR "Missing installed runtime file: ${name}")
   endif()
 endforeach()
