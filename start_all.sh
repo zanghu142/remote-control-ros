@@ -307,6 +307,25 @@ if [[ "$dry_run" == true ]]; then
   exit 0
 fi
 
+# 手动启动之间沿用 --keep/--restart，开机服务独占工作空间。
+# 在加载 GPU 或构建前互斥，锁经 exec 由 ros2 launch 持有。
+lock_mode=--shared
+if [[ "${DOZER_AUTOSTART:-0}" == 1 ]]; then
+  lock_mode=--exclusive
+fi
+exec {launch_lock}<"$workspace"
+if ! flock --nonblock "$lock_mode" "$launch_lock"; then
+  printf 'Workspace in use. Check systemctl --user status dozer-bringup.service and manual launches.\n' >&2
+  exit 75
+fi
+if [[ "$lock_mode" == --exclusive ]]; then
+  find_running_modules
+  if (( ${#running[@]} )); then
+    printf 'Existing workspace modules detected. Stop the manual launch before starting dozer-bringup.service.\n' >&2
+    exit 75
+  fi
+fi
+
 if [[ ! -f /opt/ros/humble/setup.bash ]]; then
   printf 'ROS 2 Humble setup not found: /opt/ros/humble/setup.bash\n' >&2
   exit 1

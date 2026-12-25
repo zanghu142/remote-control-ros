@@ -1,0 +1,21 @@
+[Unit]
+Description=Dozer Jetson ROS 2 bringup with AB13X USB Audio
+After=pulseaudio.socket pipewire-pulse.socket wireplumber.service
+StartLimitIntervalSec=300s
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=@WORKSPACE@
+Environment=ROS_DOMAIN_ID=42
+Environment=RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+Environment=DOZER_AUTOSTART=1
+ExecStart=/usr/bin/python3 -u jetson_autostart/start.py --boot @MODE@
+Restart=on-failure
+RestartSec=15s
+RestartPreventExitStatus=75
+KillSignal=SIGINT
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=default.target

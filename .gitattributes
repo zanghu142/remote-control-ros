@@ -1,0 +1,2 @@
+/start_all.sh text eol=lf
+/src/system/dozer_bringup/systemd/*.service.in text eol=lf

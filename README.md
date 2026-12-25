@@ -151,6 +151,8 @@ dozer_xxx/
 ./start_all.sh
 ```
 
+Jetson 开机自启和 AB13X USB Audio 配置见 [jetson_autostart](jetson_autostart/README.md)。编译完成后先执行 `bash jetson_autostart/install.sh --check`，核对音频和安装文件，检查过程不启动 ROS 节点。
+
 脚本会在自己的 Shell 中加载 ROS 2 Humble，构建所需包，然后加载 `install/setup.bash`。默认通过同一个 launch 启动直采六路相机的 RTC edge、音频采集、六路 YOLO、三台 SR73F 雷达、雷达视觉融合和静态 TF。默认无预览窗口，按 Ctrl+C 停止本次启动的模块。
 
 启动后，六路 `/camera/<name>/image_small` 均可被发现。某一路有兼容订阅者时，`camera_image_publisher` 才读取并转换该路的新帧，最后一个订阅者退出后停止读取该路。六路录制独立于 `--perception-cameras` 的 YOLO 名单。录制命令见[车端雷达与录包](#83-车端雷达与录包)。
@@ -508,3 +510,4 @@ ros2 bag info "$bag_path"
 | 2026-10-12 | 初始化工作空间骨架、`dozer_msgs` 第一版、统一约定 |
 | 2026-10-12 | 按层组织目录；新增驱动层规范与 `dozer_camera_gmsl`；`dozer_radar` 改名为 `dozer_radar_sr73f` |
 | 2026-10-12 | 实现 `dozer_radar_sr73f` 驱动与 `sr73f_config` 工具；`RadarStatus` 增加固件、周期频率、区域字段；新增 `radar.launch.py` |
+| 2026-12-25 | 新增 Jetson 用户级自启服务及 AB13X 音频选择，提供安装预检和重复启动保护。 |
