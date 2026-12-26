@@ -162,8 +162,8 @@ class BootTests(unittest.TestCase):
         output.side_effect = [SUCCESS, log_line("video0 init succeed !")]
         with patch("sys.argv", ["start.py", "--boot"]):
             start.main()
-        execute.assert_called_once()
-        self.assertEqual(execute.call_args.args[1][2:], ["--no-build", "--headless"])
+        script = str(Path(start.__file__).resolve().parents[1] / "start_all.sh")
+        execute.assert_called_once_with(script, [script])
 
     @patch("start.time.sleep")
     @patch("start.pactl")
@@ -265,7 +265,9 @@ class BootTests(unittest.TestCase):
                 if mode == ["--audio-only"]:
                     execute.assert_not_called()
                     continue
-                self.assertEqual(execute.call_args.args[1][2:], ["--no-build", "--headless", *mode])
+                script = str(Path(start.__file__).resolve().parents[1] / "start_all.sh")
+                args = ["--no-build", "--edge-only"] if mode else []
+                execute.assert_called_once_with(script, [script, *args])
                 self.assertEqual(os.environ["PULSE_SOURCE"], SOURCE)
                 self.assertEqual(os.environ["PULSE_SINK"], SINK)
                 self.assertEqual(os.environ["SDL_AUDIO_ALSA_DEFAULT_PLAYBACK_DEVICE"], "pulse")

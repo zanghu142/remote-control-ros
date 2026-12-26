@@ -214,7 +214,7 @@ def main():
     except (OSError, ValueError, KeyError, TypeError, AttributeError,
             RuntimeError, subprocess.SubprocessError) as exc:
         if args.boot:
-            # A skipped boot is a clean exit for Restart=on-failure.
+            # Missing hardware skips this boot without marking the service failed.
             print(f"本次跳过自启：{exc}", file=sys.stderr, flush=True)
             return
         sys.exit(f"预检失败：{exc}")
@@ -226,10 +226,11 @@ def main():
         SDL_AUDIO_ALSA_DEFAULT_RECORDING_DEVICE="pulse",
         PULSE_SINK=sink, PULSE_SOURCE=source,
     )
-    command = ["bash", str(workspace / "start_all.sh"), "--no-build", "--headless"]
+    script = str(workspace / "start_all.sh")
+    command = [script]
     if args.edge_only:
-        command.append("--edge-only")
-    os.execv("/bin/bash", command)
+        command.extend(["--no-build", "--edge-only"])
+    os.execv(script, command)
 
 
 if __name__ == "__main__":

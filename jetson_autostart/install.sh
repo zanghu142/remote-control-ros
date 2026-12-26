@@ -51,6 +51,7 @@ fi
 
 [[ -r "$template" && -r "$workspace/jetson_autostart/start.py" ]] || fail '自启文件不完整。'
 [[ -r "$workspace/start_all.sh" ]] || fail '找不到 start_all.sh。'
+[[ -x "$workspace/start_all.sh" ]] || fail 'start_all.sh 不可执行，请在工作空间根目录执行 chmod +x start_all.sh。'
 if LC_ALL=C grep -q $'\r' "$workspace/start_all.sh"; then
   fail "start_all.sh 含 Windows 换行。请在工作空间根目录执行 sed -i 's/\\r$//' start_all.sh 后重试。"
 fi
@@ -89,7 +90,7 @@ if [[ -z "$mode" ]]; then
 fi
 
 /usr/bin/python3 "$workspace/jetson_autostart/start.py" --check-config ${mode:+"$mode"}
-bash "$workspace/start_all.sh" --no-build --headless --dry-run ${mode:+"$mode"}
+"$workspace/start_all.sh" --dry-run ${mode:+--no-build "$mode"}
 if [[ "$check" == true ]]; then
   /usr/bin/python3 "$workspace/jetson_autostart/start.py" --check-devices ${mode:+"$mode"}
   echo '设备预检通过。已设置默认音频，未安装服务、启动节点或运行 GPU 推理。'
@@ -129,4 +130,4 @@ systemctl --user daemon-reload
 systemctl --user enable "$service"
 systemctl --user is-enabled --quiet "$service" || fail '服务未启用，请检查 systemctl --user status dozer-bringup.service'
 echo "已安装 $service ${mode:-（完整车端）}，下次开机生效。"
-echo '如需立即测试，请先停止手动运行的车端程序，然后执行 systemctl --user restart dozer-bringup.service'
+echo '服务退出后不会自动重启。可执行 systemctl --user show dozer-bringup.service -p Restart 核对。'
