@@ -4,13 +4,13 @@
 
 ## 预检
 
-先接好 AB13X。请使用在 Jetson 上从当前分支编译的程序。完整模式还需要按[项目说明](../README.md#31-一键启动)准备 GPU 环境。预检不加载模型或访问相机，不能代替实机验证。若板子曾在启动整车程序时卡死，先保持自启关闭并排查故障。
+开机前接好配置中的相机和 AB13X。请使用在 Jetson 上从当前分支编译的程序。完整模式还需要按[项目说明](../README.md#31-一键启动)准备 GPU 环境。预检会读取本次开机的系统日志、检查设备节点并设置默认音频，不打开相机、不加载模型。若板子曾在启动整车程序时卡死，先保持自启关闭并排查故障。
 
 ```bash
 # 音频依赖已安装时可跳过
 sudo apt install pulseaudio-utils libasound2-plugins
 
-# 预检安装文件、启动参数并设置和核对默认音频，不启动节点
+# 预检安装文件、启动参数、相机初始化、设备和默认音频，不启动节点
 bash jetson_autostart/install.sh --check
 ```
 
@@ -39,9 +39,9 @@ MAKEFLAGS=-j1 CMAKE_BUILD_PARALLEL_LEVEL=1 colcon build --executor sequential \
 ## 启动行为
 
 - 通过 `pactl` 选择第一张名称或属性含 AB13X 的声卡，优先启用模拟双工模式，选取同一张卡的模拟输出和麦克风，排除监听源。保留当前音量和静音状态。
-- Jetson 镜像自带的 `config_gmsl_camera.service` 负责执行 `/opt/camera_init/camera_init.sh`。开机自启会先等待这个系统服务本次启动成功，再启动 ROS，不会重复调用相机初始化脚本。若服务不存在，则保留普通工作空间的原有启动行为。
-- **音频就绪后才启动整个车端程序**。找不到声卡、麦克风或音频服务时，启动脚本每隔 10 秒重试。此时 systemd 可能已显示 active，请查看日志确认 ROS 启动。运行中重新插拔声卡后，可在允许中断时重启服务。
-- 预检会读取已安装的 `rtc.cfg` 和引用的相机配置。开机时，音频就绪后最多等待 30 秒，确认配置中的相机设备可读写。超时会记录缺失的设备并退出，交由 systemd 按下方规则重试。脚本不会打开相机测试画面。
+- 先等待 Jetson 的 `config_gmsl_camera.service` 本次开机正常退出，最多等待 120 秒。该服务负责执行 `/opt/camera_init/camera_init.sh`，自启脚本不会重复执行。手动预检直接检查当前状态。
+- 从已安装的 `rtc.cfg` 和引用的相机配置获取所需设备。逐路核对本次初始化的 `videoN init succeed` 日志和设备节点的读写权限。默认需要 `/dev/video0` 到 `/dev/video5`，即使服务返回 0，任一路未确认成功也会跳过自启。请确保运行用户可以读取系统日志。完整模式还检查雷达接口 `can0` 是否存在，不验证雷达数据。
+- 相机检查通过后才设置并回读 AB13X 默认输出和麦克风。声卡切换双工模式时会短暂等待输入输出出现。**任一预检失败时，本次跳过自启**，不运行 `start_all.sh`，不触发 systemd 失败重试。服务保留启用状态，下次开机会重新检查。手动 `--check` 失败时返回非零退出码。直接运行 `start_all.sh` 不经过这些设备检查。
 - 保持项目的输入和输出配置为 `default`。脚本让 Jetson 版 SDL3 通过 ALSA 的 `pulse` 插件访问选中的设备，调用 `bash start_all.sh --no-build --headless`，精简模式追加 `--edge-only`。更新源码后需重新编译。
 - 服务使用车端 `ROS_DOMAIN_ID=42` 和 Fast DDS。主进程异常退出后等待 15 秒再试，5 分钟内最多启动 3 次。触发限制并修复故障后，执行 `systemctl --user reset-failed dozer-bringup.service` 再启动。单个 ROS 节点是否正常需查看日志。
 - 自启服务和同一工作空间的手动启动互斥。若提示工作空间占用，先停止原进程。冲突退出码为 75，服务不会反复抢占设备。
@@ -51,10 +51,11 @@ MAKEFLAGS=-j1 CMAKE_BUILD_PARALLEL_LEVEL=1 colcon build --executor sequential \
 ```bash
 systemctl --user status dozer-bringup.service
 journalctl --user -u dozer-bringup.service -b -n 100 --no-pager
+journalctl --system -b -u config_gmsl_camera.service --no-pager
 LC_ALL=C pactl info | grep -E '^Default (Sink|Source):'
 ```
 
-将默认输出和输入与日志中打印的 AB13X 设备名对照。麦克风名称不应以 `.monitor` 结尾。如果一直等待，请检查 `pactl list cards`、`pactl list short sinks` 和 `pactl list short sources`，确认声卡同时有输入和输出，并检查桌面音量、静音状态以及当前用户的设备权限。
+将默认输出和输入与日志中打印的 AB13X 设备名对照。麦克风名称不应以 `.monitor` 结尾。如果音频检查失败，请检查 `pactl list cards`、`pactl list short sinks` 和 `pactl list short sources`，确认声卡同时有输入和输出，并检查桌面音量、静音状态以及当前用户的设备权限。
 
 ```bash
 # 立即启动或重启，运行中会中断车端服务

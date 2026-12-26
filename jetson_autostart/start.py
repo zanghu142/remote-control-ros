@@ -13,56 +13,53 @@ import time
 CAMERA_INIT_UNIT = "config_gmsl_camera.service"
 
 
-def _system_camera_init_state():
-    """Return the system camera-init unit state, or None when it is absent."""
-    try:
-        result = subprocess.run(
-            [
-                "systemctl", "show", CAMERA_INIT_UNIT,
-                "--property=LoadState,ActiveState,ExecMainStatus,"
-                "ExecMainExitTimestampMonotonic",
-            ],
-            check=False,
-            capture_output=True,
-            timeout=5,
-            text=True,
-            errors="replace",
+def wait_for_camera_init(timeout=120):
+    """The vendor Type=simple service becomes inactive after successful setup."""
+    deadline = time.monotonic() + timeout
+    while True:
+        output = subprocess.check_output(
+            ["systemctl", "--system", "show", CAMERA_INIT_UNIT, "--all",
+             "--property=LoadState,ActiveState,Result,ExecMainCode,ExecMainStatus,"
+             "ExecMainStartTimestampMonotonic,ExecMainExitTimestampMonotonic"],
+            timeout=5, text=True,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    state = {}
-    for line in result.stdout.splitlines():
-        key, separator, value = line.partition("=")
-        if separator:
-            state[key] = value
-    if state.get("LoadState") == "not-found":
-        return None
-    return state
-
-
-def wait_for_camera_init():
-    """Wait for the vendor system service to finish this boot's camera setup."""
-    for attempt in range(121):
-        state = _system_camera_init_state()
-        if state is None:
-            # Development machines and boards without the vendor camera service
-            # keep the previous behavior. The service is present on the target
-            # Jetson image and is checked when it is available.
-            return
-        if (state.get("ExecMainExitTimestampMonotonic")
-                and state.get("ExecMainStatus") == "0"):
-            print(f"相机初始化服务已完成：{CAMERA_INIT_UNIT}", flush=True)
-            return
-        if attempt == 120:
-            raise RuntimeError(
-                f"等待 {CAMERA_INIT_UNIT} 完成超时，请检查 systemctl status "
-                f"{CAMERA_INIT_UNIT}"
-            )
-        if attempt % 10 == 0:
-            print(f"等待相机初始化服务：{CAMERA_INIT_UNIT}", flush=True)
+        state = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+        if state.get("LoadState") != "loaded":
+            raise RuntimeError(f"无法确认相机初始化服务：{CAMERA_INIT_UNIT}")
+        active = state.get("ActiveState")
+        if active == "failed" or state.get("Result") != "success":
+            raise RuntimeError(f"相机初始化失败：{CAMERA_INIT_UNIT} {state.get('Result')}")
+        started = int(state.get("ExecMainStartTimestampMonotonic") or 0)
+        exited = int(state.get("ExecMainExitTimestampMonotonic") or 0)
+        if active == "inactive" and 0 < started <= exited:
+            if state.get("ExecMainCode") != "1" or state.get("ExecMainStatus") != "0":
+                raise RuntimeError(f"相机初始化异常退出：{CAMERA_INIT_UNIT}")
+            return started
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"未确认 {CAMERA_INIT_UNIT} 本次开机已完成初始化")
         time.sleep(1)
+
+
+def check_camera_results(devices, started):
+    # This driver exits 0 even when individual GMSL links failed. Device nodes
+    # can still exist. Only accept per-camera success from the latest run.
+    output = subprocess.check_output(
+        ["journalctl", "--system", "-b", "-u", CAMERA_INIT_UNIT, "--no-pager",
+         "-o", "json", "--output-fields=MESSAGE"],
+        timeout=5, text=True, errors="replace",
+    )
+    results = {}
+    for line in output.splitlines():
+        entry = json.loads(line)
+        if int(entry["__MONOTONIC_TIMESTAMP"]) < started:
+            continue
+        match = re.search(r"\b(video\d+) init (succeed|failed)\b", str(entry.get("MESSAGE", "")))
+        if match:
+            results[match[1]] = match[2]
+    unready = [d for d in devices if results.get(Path(d).name) != "succeed"]
+    if unready:
+        raise RuntimeError(f"相机初始化失败或无成功记录：{', '.join(unready)}。"
+                           f"请检查 journalctl -b -u {CAMERA_INIT_UNIT} 及日志读取权限。")
 
 
 def camera_devices(workspace, edge_only):
@@ -79,22 +76,19 @@ def camera_devices(workspace, edge_only):
     for name in ("front_device", "rear_device", "left_device", "right_device"):
         if not edge_only or str(surround.get(name, "")).startswith("/dev/video"):
             devices.append(surround[name])
-    if any(not str(path).startswith("/dev/video") for path in devices):
+    if any(not re.fullmatch(r"/dev/video\d+", path) for path in devices):
         raise ValueError("当前启动模式需要直接采集的 /dev/video 设备。")
     return devices
 
 
-def wait_for_cameras(devices):
+def check_devices(devices, edge_only):
     # Do not open or claim the V4L2 devices before RTC starts.
-    for attempt in range(31):
-        missing = [d for d in devices if not os.access(d, os.R_OK | os.W_OK)]
-        if not missing:
-            return
-        if attempt == 30:
-            sys.exit(f"相机等待超时，请检查连接和 video 组权限：{', '.join(missing)}")
-        if attempt % 10 == 0:
-            print(f"等待相机：{', '.join(missing)}", flush=True)
-        time.sleep(1)
+    missing = [d for d in devices if not Path(d).is_char_device()
+               or not os.access(d, os.R_OK | os.W_OK)]
+    if missing:
+        raise RuntimeError(f"相机缺失或无读写权限：{', '.join(missing)}")
+    if not edge_only and not Path("/sys/class/net/can0").is_dir():
+        raise RuntimeError("未找到雷达接口 can0")
 
 
 def pactl(*args):
@@ -138,8 +132,9 @@ def endpoint(kind, card):
     matches = []
     for block in blocks(kind):
         name = field(block, "Name")
-        if (name.startswith(prefix + card + ".") and not name.endswith(".monitor")
-                and "iec958" not in name):
+        suffix = name.removeprefix(prefix + card + ".")
+        if (suffix != name and not name.endswith(".monitor")
+                and (suffix.startswith("analog-") or suffix == "mono-fallback")):
             matches.append((name, block))
     return next((m for m in matches if ".analog-" in m[0]), matches[0] if matches else None)
 
@@ -185,19 +180,6 @@ def configure_audio():
     return sink, source
 
 
-def wait_for_audio(wait):
-    while True:
-        try:
-            return configure_audio()
-        except (RuntimeError, subprocess.SubprocessError) as exc:
-            if not wait:
-                sys.exit(f"音频未就绪：{exc}")
-            print(f"等待 AB13X，10 秒后重试：{exc}", file=sys.stderr, flush=True)
-            time.sleep(10)
-        except OSError as exc:
-            sys.exit(f"无法运行 pactl：{exc}")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
@@ -205,33 +187,37 @@ def main():
     group.add_argument("--edge-only", action="store_true", help="仅启动 RTC、相机和音频")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--check-config", action="store_true", help="仅检查已安装的相机配置")
-    action.add_argument("--boot", action="store_true", help="开机时等待音频服务、USB 声卡和相机就绪")
+    action.add_argument("--check-devices", action="store_true", help="检查自启设备并设置音频，不启动节点")
+    action.add_argument("--boot", action="store_true", help="等待相机初始化并检查设备，通过后启动")
     args = parser.parse_args()
-    if args.audio_only and (args.check_config or args.boot):
+    if args.audio_only and (args.check_config or args.check_devices or args.boot):
         parser.error("--audio-only 需单独使用")
     workspace = Path(__file__).resolve().parents[1]
-    if args.check_config or args.boot:
-        try:
-            devices = camera_devices(workspace, args.edge_only)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-            sys.exit(f"车端相机配置无效：{exc}")
-        if args.check_config:
-            print("相机配置：" + ", ".join(devices))
-            return
-
     # Verify the server defaults without a per-process override.
     os.environ.pop("PULSE_SINK", None)
     os.environ.pop("PULSE_SOURCE", None)
-    if args.boot:
-        try:
-            wait_for_camera_init()
-        except RuntimeError as exc:
-            sys.exit(str(exc))
-    sink, source = wait_for_audio(args.boot)
-    if args.audio_only:
-        return
-    if args.boot:
-        wait_for_cameras(devices)
+    try:
+        if args.check_config or args.check_devices or args.boot:
+            devices = camera_devices(workspace, args.edge_only)
+            if args.check_config:
+                print("相机配置：" + ", ".join(devices))
+                return
+            started = wait_for_camera_init(timeout=120 if args.boot else 0)
+            check_camera_results(devices, started)
+            check_devices(devices, args.edge_only)
+        sink, source = configure_audio()
+        if args.audio_only or args.check_devices:
+            return
+        if args.boot:
+            # A profile switch can take several seconds. Recheck before exec.
+            check_devices(devices, args.edge_only)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError,
+            RuntimeError, subprocess.SubprocessError) as exc:
+        if args.boot:
+            # A skipped boot is a clean exit for Restart=on-failure.
+            print(f"本次跳过自启：{exc}", file=sys.stderr, flush=True)
+            return
+        sys.exit(f"预检失败：{exc}")
 
     # The bundled Jetson SDL3 uses ALSA. Route both directions through libasound's
     # pulse PCM without modifying ~/.asoundrc or other applications' ALSA settings.

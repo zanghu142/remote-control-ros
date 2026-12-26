@@ -91,8 +91,8 @@ fi
 /usr/bin/python3 "$workspace/jetson_autostart/start.py" --check-config ${mode:+"$mode"}
 bash "$workspace/start_all.sh" --no-build --headless --dry-run ${mode:+"$mode"}
 if [[ "$check" == true ]]; then
-  /usr/bin/python3 "$workspace/jetson_autostart/start.py" --audio-only
-  echo '预检通过。已设置默认音频，未安装服务、启动节点或运行 GPU 推理。'
+  /usr/bin/python3 "$workspace/jetson_autostart/start.py" --check-devices ${mode:+"$mode"}
+  echo '设备预检通过。已设置默认音频，未安装服务、启动节点或运行 GPU 推理。'
   exit 0
 fi
 
