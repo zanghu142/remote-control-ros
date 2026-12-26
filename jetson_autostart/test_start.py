@@ -39,6 +39,28 @@ INFO = f"Default Sink: {SINK}\nDefault Source: {SOURCE}\n"
 
 
 class BootTests(unittest.TestCase):
+    @patch("start.time.sleep")
+    @patch("start.subprocess.run")
+    def test_waits_for_vendor_camera_init_service(self, run, sleep):
+        run.side_effect = [
+            type("Result", (), {"returncode": 0, "stdout": "LoadState=loaded\nActiveState=active\n"
+                                          "ExecMainStatus=\n"
+                                          "ExecMainExitTimestampMonotonic=\n"})(),
+            type("Result", (), {"returncode": 0, "stdout": "LoadState=loaded\nActiveState=inactive\n"
+                                          "ExecMainStatus=0\n"
+                                          "ExecMainExitTimestampMonotonic=123\n"})(),
+        ]
+        start.wait_for_camera_init()
+        self.assertEqual(run.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    @patch("start.subprocess.run")
+    def test_skips_missing_vendor_camera_init_service(self, run):
+        run.return_value = type(
+            "Result", (), {"returncode": 0, "stdout": "LoadState=not-found\n"}
+        )()
+        start.wait_for_camera_init()
+
     def test_camera_config_in_both_colcon_layouts(self):
         config = Path(__file__).resolve().parents[1] / "src/system/dozer_bringup/config/rtc_edge"
         for prefix in ("install", "install/dozer_bringup"):

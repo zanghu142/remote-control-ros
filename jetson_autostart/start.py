@@ -10,6 +10,61 @@ import sys
 import time
 
 
+CAMERA_INIT_UNIT = "config_gmsl_camera.service"
+
+
+def _system_camera_init_state():
+    """Return the system camera-init unit state, or None when it is absent."""
+    try:
+        result = subprocess.run(
+            [
+                "systemctl", "show", CAMERA_INIT_UNIT,
+                "--property=LoadState,ActiveState,ExecMainStatus,"
+                "ExecMainExitTimestampMonotonic",
+            ],
+            check=False,
+            capture_output=True,
+            timeout=5,
+            text=True,
+            errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    state = {}
+    for line in result.stdout.splitlines():
+        key, separator, value = line.partition("=")
+        if separator:
+            state[key] = value
+    if state.get("LoadState") == "not-found":
+        return None
+    return state
+
+
+def wait_for_camera_init():
+    """Wait for the vendor system service to finish this boot's camera setup."""
+    for attempt in range(121):
+        state = _system_camera_init_state()
+        if state is None:
+            # Development machines and boards without the vendor camera service
+            # keep the previous behavior. The service is present on the target
+            # Jetson image and is checked when it is available.
+            return
+        if (state.get("ExecMainExitTimestampMonotonic")
+                and state.get("ExecMainStatus") == "0"):
+            print(f"相机初始化服务已完成：{CAMERA_INIT_UNIT}", flush=True)
+            return
+        if attempt == 120:
+            raise RuntimeError(
+                f"等待 {CAMERA_INIT_UNIT} 完成超时，请检查 systemctl status "
+                f"{CAMERA_INIT_UNIT}"
+            )
+        if attempt % 10 == 0:
+            print(f"等待相机初始化服务：{CAMERA_INIT_UNIT}", flush=True)
+        time.sleep(1)
+
+
 def camera_devices(workspace, edge_only):
     prefix = workspace / "install" / "dozer_bringup"
     if not prefix.is_dir():
@@ -167,6 +222,11 @@ def main():
     # Verify the server defaults without a per-process override.
     os.environ.pop("PULSE_SINK", None)
     os.environ.pop("PULSE_SOURCE", None)
+    if args.boot:
+        try:
+            wait_for_camera_init()
+        except RuntimeError as exc:
+            sys.exit(str(exc))
     sink, source = wait_for_audio(args.boot)
     if args.audio_only:
         return

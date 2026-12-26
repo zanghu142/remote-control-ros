@@ -39,6 +39,7 @@ MAKEFLAGS=-j1 CMAKE_BUILD_PARALLEL_LEVEL=1 colcon build --executor sequential \
 ## 启动行为
 
 - 通过 `pactl` 选择第一张名称或属性含 AB13X 的声卡，优先启用模拟双工模式，选取同一张卡的模拟输出和麦克风，排除监听源。保留当前音量和静音状态。
+- Jetson 镜像自带的 `config_gmsl_camera.service` 负责执行 `/opt/camera_init/camera_init.sh`。开机自启会先等待这个系统服务本次启动成功，再启动 ROS，不会重复调用相机初始化脚本。若服务不存在，则保留普通工作空间的原有启动行为。
 - **音频就绪后才启动整个车端程序**。找不到声卡、麦克风或音频服务时，启动脚本每隔 10 秒重试。此时 systemd 可能已显示 active，请查看日志确认 ROS 启动。运行中重新插拔声卡后，可在允许中断时重启服务。
 - 预检会读取已安装的 `rtc.cfg` 和引用的相机配置。开机时，音频就绪后最多等待 30 秒，确认配置中的相机设备可读写。超时会记录缺失的设备并退出，交由 systemd 按下方规则重试。脚本不会打开相机测试画面。
 - 保持项目的输入和输出配置为 `default`。脚本让 Jetson 版 SDL3 通过 ALSA 的 `pulse` 插件访问选中的设备，调用 `bash start_all.sh --no-build --headless`，精简模式追加 `--edge-only`。更新源码后需重新编译。
